@@ -1233,9 +1233,13 @@ function renderAccount() {
 let activeWx = null;
 async function refreshWechatEntry() {
   const entry = $("#wxEntry");
-  if (!entry || !wechatOn || demoMode || (multiuser && !auth.appSession)) { if (entry) entry.hidden = true; return; }
+  if (!entry || !wechatOn || (multiuser && !auth.appSession)) { if (entry) entry.hidden = true; return; }
   const w = await fetch("/api/wechat").then((r) => r.json()).catch(() => null);
-  entry.hidden = !w || w.bound;
+  if (!w) { entry.hidden = true; return; }
+  // 已绑定也显示（改成“管理”）：入口消失会让人以为功能没开
+  entry.dataset.bound = w.bound ? "1" : "";
+  entry.querySelector("button").textContent = w.bound ? "已绑定微信，可以直接在微信里找爱小荔 · 管理" : "在微信里使用爱小荔 →";
+  entry.hidden = false;
 }
 function addWechatCard() {
   if (activeWx && document.body.contains(activeWx.card)) { activeWx.card.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
@@ -1346,7 +1350,10 @@ input.addEventListener("keydown", (e) => {
 });
 $("#composer").addEventListener("submit", (e) => { e.preventDefault(); ask(input.value); });
 document.querySelectorAll(".suggests .pill").forEach((b) => b.addEventListener("click", () => ask(b.dataset.q)));
-$("#wxEntry button")?.addEventListener("click", addWechatCard);
+$("#wxEntry button")?.addEventListener("click", () => {
+  if ($("#wxEntry").dataset.bound) { switchView("memory"); return; }  // 账号一栏里有“解除绑定”
+  addWechatCard();
+});
 document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
 $("#newChat").addEventListener("click", () => {
   if (busy) return;

@@ -316,7 +316,11 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
     wechat_transport 只给测试用（httpx.MockTransport）。"""
     load_dotenv()
     mock = mock if mock is not None else os.environ.get("SZU_AGENT_MOCK") == "1"
-    wechat = wechat if wechat is not None else os.environ.get("SZU_AGENT_WECHAT") == "1"
+    if wechat is None:
+        # 单人模式的真实服务默认开（没绑定时不连微信，只是网页上多一个入口）；多人服务器和演示模式要显式打开：
+        # 演示服务是共用的 local 用户，谁扫码都会绑到同一个账号上
+        flag = os.environ.get("SZU_AGENT_WECHAT", "").strip()
+        wechat = flag == "1" if flag else not (mock or users.multiuser())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -333,6 +337,7 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
             await pool.aclose()
 
     app = FastAPI(title="爱小荔", lifespan=lifespan)
+    app.state.wechat_on = wechat
     turns = TurnRunner()
     multi = users.multiuser()
     accounts = AccountStore() if multi else None
@@ -1027,7 +1032,7 @@ def main() -> None:
                         help="监听地址。默认 127.0.0.1；在 Docker 容器里默认 0.0.0.0（否则端口映射进不来）")
     parser.add_argument("--port", type=int, default=int(os.environ.get("SZU_AGENT_PORT", "8000")))
     parser.add_argument("--wechat", action="store_true",
-                        help="开启微信通道：网页上扫码绑定后，在微信里和爱小荔聊天（也可设 SZU_AGENT_WECHAT=1）")
+                        help="开启微信通道（单人真实模式默认已开；演示模式、多人模式要加这个或设 SZU_AGENT_WECHAT=1，关闭设为 0）")
     args = parser.parse_args()
 
     if not port_available(args.host, args.port):
@@ -1046,10 +1051,11 @@ def main() -> None:
         print(f"  正在监听 {args.host}：同一网络里的其他设备也能访问这个页面（它能使用你的校园登录凭证）。", flush=True)
         if in_container():
             print("  Docker 建议这样映射端口，只让本机访问：docker run -p 127.0.0.1:8000:8000 ...", flush=True)
-    if args.wechat:
-        print("  微信通道已开启：在网页“记忆 → 账号”里点“在微信里使用”扫码绑定，之后直接在微信里给爱小荔发消息。", flush=True)
-    uvicorn.run(create_app(mock=args.mock, wechat=args.wechat or None, public_url=os.environ.get("SZU_AGENT_PUBLIC_URL") or f"http://{shown}:{args.port}"),
-                host=args.host, port=args.port, log_level="warning")
+    app = create_app(mock=args.mock, wechat=args.wechat or None,
+                     public_url=os.environ.get("SZU_AGENT_PUBLIC_URL") or f"http://{shown}:{args.port}")
+    if app.state.wechat_on:
+        print("  微信：在网页首页点“在微信里使用爱小荔”（或 记忆 → 账号 → 微信）扫码绑定，之后直接在微信里发消息。", flush=True)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 
 def port_available(host: str, port: int) -> bool:

@@ -394,3 +394,20 @@ def test_wechat_endpoints_off_by_default(home):
         assert client.get("/api/meta").json()["wechat"] is False
         assert client.get("/api/wechat").status_code == 404
         assert client.post("/api/wechat/bind").status_code == 404
+
+
+def test_wechat_default_on_only_for_local_real_mode(home, monkeypatch):
+    def on(**kw):
+        return create_app(llm=ScriptedChatModel(script=[]), profile=ProfileStore(home / "p.json"), **kw).state.wechat_on
+
+    monkeypatch.delenv("SZU_AGENT_WECHAT", raising=False)
+    assert on(mock=False) is True       # 自己电脑上用：默认就有入口
+    assert on(mock=True) is False       # 演示服务是共用的 local 用户，不能让谁都来绑
+    monkeypatch.setenv("SZU_AGENT_WECHAT", "0")
+    assert on(mock=False) is False
+    monkeypatch.setenv("SZU_AGENT_WECHAT", "1")
+    assert on(mock=True) is True
+    monkeypatch.delenv("SZU_AGENT_WECHAT")
+    monkeypatch.setenv("SZU_AGENT_MULTIUSER", "1")
+    monkeypatch.setenv("SZU_AGENT_SECRET", "s")
+    assert on(mock=False) is False      # 多人服务器要显式打开
