@@ -325,7 +325,7 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # 整个服务共享一个 MCP 长连接；不同对话靠 thread_id 隔离，不同用户靠请求元数据里的 user_id 隔离
-        async with open_runtime(mock=mock, llm=llm, profile=profile) as runtime:
+        async with open_runtime(mock=mock, llm=llm, profile=profile, wechat=wechat) as runtime:
             app.state.runtime = runtime
             if wechat:
                 app.state.wechat = make_wechat()

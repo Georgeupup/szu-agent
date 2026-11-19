@@ -411,3 +411,41 @@ def test_wechat_default_on_only_for_local_real_mode(home, monkeypatch):
     monkeypatch.setenv("SZU_AGENT_MULTIUSER", "1")
     monkeypatch.setenv("SZU_AGENT_SECRET", "s")
     assert on(mock=False) is False      # 多人服务器要显式打开
+
+
+def test_wechat_bind_card_tool(home, monkeypatch):
+    """“怎么绑定微信”：界面工具返回绑定状态（按当前用户读，不来自模型参数），没开功能时 NOT_ENABLED；工具定义不随开关变化。"""
+    from szu_agent import users
+    from szu_agent.agent.ui_tools import make_wechat_tool
+
+    off, on = make_wechat_tool(False), make_wechat_tool(True)
+    assert off.name == on.name and off.description == on.description and off.args == on.args == {}  # 共享缓存前缀不变
+    assert json.loads(off.invoke({}))["error"]["code"] == "NOT_ENABLED"
+    assert json.loads(on.invoke({}))["data"] == {"bound": False}
+
+    monkeypatch.setenv("SZU_AGENT_SECRET", "s")
+    ua, ub = users.user_id_for("2099000001"), users.user_id_for("2099000002")
+    AccountStore(ua).save(Account(bot_token="BT", bot_id="b", owner_id=OWNER, created_at=time.time()))
+    tok = users.current_user.set(ua)
+    try:
+        assert json.loads(on.invoke({}))["data"]["bound"] is True
+    finally:
+        users.current_user.reset(tok)
+    tok = users.current_user.set(ub)
+    try:
+        assert json.loads(on.invoke({}))["data"] == {"bound": False}  # B 读不到 A 的绑定
+    finally:
+        users.current_user.reset(tok)
+
+
+def test_asking_how_to_bind_opens_card(home):
+    llm = ScriptedChatModel(script=[ai_tool_call("wechat_bind_card", {}, "w1"), AIMessage(content="用手机微信扫卡片上的二维码就能绑定")])
+    fake = FakeIlink()
+    app = create_app(mock=True, llm=llm, profile=ProfileStore(home / "p.json"), wechat=True,
+                     wechat_transport=httpx.MockTransport(fake.handler))
+    with TestClient(app) as client:
+        with client.stream("POST", "/api/chat", json={"thread_id": "t", "message": "怎么在微信里用你"}) as r:
+            evs = [json.loads(line[6:]) for line in r.iter_lines() if line.startswith("data: ")]
+        assert {"type": "tool_end", "id": "w1", "name": "wechat_bind_card", "ok": True} in evs  # 前端据此弹出绑定卡片
+        result = [m for m in llm.calls[1] if m.type == "tool"][-1]
+        assert json.loads(result.content)["data"] == {"bound": False}

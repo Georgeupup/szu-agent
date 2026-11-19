@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Literal
 
 from langchain_core.tools import tool
@@ -67,5 +68,37 @@ def show_recharge_card(building: str, room: str) -> str:
     return f"已在界面上展示 {building} {room} 的充值卡片（含充值方案和微信扫码入口）。不要重复卡片里的数字。"
 
 
-UI_TOOLS = [show_notice_board, show_recharge_card]
+def make_wechat_tool(enabled: bool):
+    """“在微信里用爱小荔”的入口卡片。工具名和说明不随配置变化（工具定义是所有用户共享的缓存前缀），
+    没开微信功能时返回 NOT_ENABLED。绑定状态按当前用户读（图的 tools 节点设置的 users.current_user，不来自模型参数）。"""
+    import json
+
+    from .. import users
+
+    @tool
+    def wechat_bind_card() -> str:
+        """在界面上弹出“在微信里使用爱小荔”的卡片：没绑定时是微信扫码绑定，已绑定时可以换一个微信或解除绑定。
+        用户问怎么在微信里用爱小荔、怎么绑定 / 解绑 / 换绑微信时调用。返回当前是否已绑定。
+        调用后只用一句话说明（如“用手机微信扫卡片上的二维码就能绑定”），不要复述步骤；绑定由用户在卡片上完成。"""
+        if not enabled:
+            return json.dumps({"ok": False, "error": {"code": "NOT_ENABLED", "message": "这个爱小荔服务没有开启微信功能",
+                                                      "agentHint": "如实告诉用户这里暂时不能在微信里使用"}}, ensure_ascii=False)
+        from ..channels.ilink import AccountStore
+
+        acc = AccountStore(users.current_user.get()).load()
+        data = {"bound": acc is not None}
+        if acc:
+            data["since"] = time.strftime("%Y-%m-%d", time.localtime(acc.created_at))
+        return json.dumps({"ok": True, "data": data, "note": "界面已弹出微信卡片" + (
+            "（已绑定：卡片上可以换一个微信或解除绑定；在微信里直接给爱小荔发消息即可）" if acc else "（扫码绑定）")},
+            ensure_ascii=False)
+
+    return wechat_bind_card
+
+
+def make_ui_tools(*, wechat: bool = False) -> list:
+    return [show_notice_board, show_recharge_card, make_wechat_tool(wechat)]
+
+
+UI_TOOLS = make_ui_tools()
 UI_TOOL_NAMES = {t.name for t in UI_TOOLS}

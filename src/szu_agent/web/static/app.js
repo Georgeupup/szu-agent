@@ -16,7 +16,7 @@ const TOOL_LABELS = {
   electricity_buildings: "查看宿舍楼", electricity_query: "查询电费", electricity_purchases: "查询充值记录",
   course_today: "查询课表", course_schedule: "查看学期课表", grades_query: "查询成绩", lms_homework: "查询畅课作业", lms_courses: "查看畅课课程", library_search: "搜索馆藏", remember_user_info: "记住偏好",
   notice_read_many: "阅读公告正文", show_notice_board: "整理成通知面板",
-  weather_today: "查询天气", electricity_purchases: "查询充值记录", show_recharge_card: "电费充值",
+  weather_today: "查询天气", electricity_purchases: "查询充值记录", show_recharge_card: "电费充值", wechat_bind_card: "微信绑定",
   library_book: "查看馆藏位置", library_prebook_preview: "生成预借预览", library_prebook_confirm: "提交预借",
   library_my_prebooks: "查看我的预借", library_prebook_cancel_preview: "预览取消预借", library_prebook_cancel_confirm: "取消预借",
   campus_guide: "查校园资料库", campus_navigate: "查校园地图", shuttle_status: "查校园小巴", academic_calendar: "查校历", policy_search: "查评选细则", booth_list: "查看公共空间", booth_slots: "查询空间时段", booth_my_reservations: "查看空间预约",
@@ -697,7 +697,7 @@ async function runTurn(url, body) {
       case "tool_start":
         hideThinking();
         bubble = null;
-        if (ev.name === "show_notice_board" || ev.name === "show_recharge_card") { pendingBoards[ev.id] = { name: ev.name, args: ev.args }; break; }
+        if (ev.name === "show_notice_board" || ev.name === "show_recharge_card" || ev.name === "wechat_bind_card") { pendingBoards[ev.id] = { name: ev.name, args: ev.args }; break; }
         if (!steps) { steps = el("div", "steps"); log.append(steps); }
         stepEls[ev.id] = el("span", "step", stepHtml(ev.name, ev.args, "run"));
         stepEls[ev.id].args = ev.args;
@@ -709,7 +709,9 @@ async function runTurn(url, body) {
           // 参数没通过校验时 ok=false，AI 会修正后重试，所以失败的这次不画
           if (ev.ok) {
             const pb = pendingBoards[ev.id];
-            if (pb.name === "show_recharge_card") addRechargeCard(pb.args); else addNoticeBoard(pb.args);
+            if (pb.name === "show_recharge_card") addRechargeCard(pb.args);
+            else if (pb.name === "wechat_bind_card") openWechatCard();
+            else addNoticeBoard(pb.args);
             steps = null;
           }
           delete pendingBoards[ev.id];
@@ -1241,8 +1243,34 @@ async function refreshWechatEntry() {
   entry.querySelector("button").textContent = w.bound ? "已绑定微信，可以直接在微信里找爱小荔 · 管理" : "在微信里使用爱小荔 →";
   entry.hidden = false;
 }
-function addWechatCard() {
-  if (activeWx && document.body.contains(activeWx.card)) { activeWx.card.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+// AI 调用 wechat_bind_card 时：没绑定就直接出扫码卡片；已绑定就给“换一个微信 / 解除绑定”
+async function openWechatCard() {
+  const slot = el("div"); log.append(slot);  // 先占位：查状态是异步的，卡片要排在 AI 的那句说明前面
+  const w = await fetch("/api/wechat").then((r) => r.json()).catch(() => null);
+  if (!w) { slot.remove(); return; }
+  if (!w.bound) { addWechatCard(slot); return; }
+  if (activeWx && document.body.contains(activeWx.card)) { slot.remove(); activeWx.card.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+  const since = w.since ? new Date(w.since * 1000).toLocaleDateString("zh-CN", { month: "long", day: "numeric" }) : "";
+  const card = el("div", "login");
+  card.innerHTML = `
+    <div class="confirm-head"><svg width="20" height="20"><use href="#lychee"/></svg>已在微信里使用爱小荔</div>
+    <p class="qr-tip">${since ? `${esc(since)}绑定。` : ""}在微信里直接给爱小荔发消息即可；网页和微信是同一个账号。</p>
+    <div class="actions" style="margin-top:14px">
+      <button class="btn primary" data-act="rebind">换一个微信</button>
+      <button class="btn ghost" data-act="unbind">解除绑定</button>
+    </div>`;
+  slot.replaceWith(card); scrollDown(true);
+  activeWx = { card };
+  card.querySelector("[data-act=rebind]").onclick = () => { card.remove(); activeWx = null; addWechatCard(); };
+  card.querySelector("[data-act=unbind]").onclick = async () => {
+    if (!confirm("解除后微信里的爱小荔就不再回复你了（对话历史还在）。确定解除？")) return;
+    await fetch("/api/wechat", { method: "DELETE" }).catch(() => null);
+    card.querySelector(".actions").outerHTML = '<div class="result">已解除绑定</div>';
+    activeWx = null; refreshWechatEntry();
+  };
+}
+function addWechatCard(slot) {
+  if (activeWx && document.body.contains(activeWx.card)) { slot?.remove(); activeWx.card.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
   showChatStarted();
   const card = el("div", "login");
   const scanTip = touch
@@ -1262,7 +1290,7 @@ function addWechatCard() {
       <p class="login-err" hidden></p>
     </form>
     <p class="note">绑定后直接在微信里给爱小荔发消息。只有扫码的这个微信能和它对话；它和网页是同一个账号，学校登录状态、对话历史、额度都共用。二维码只给自己扫，别人扫了就能用你的爱小荔。</p>`;
-  log.append(card);
+  if (slot) slot.replaceWith(card); else log.append(card);
   scrollDown(true);
   const st = { card, id: null, qrVersion: 0, timer: null, done: false, link: "" };
   activeWx = st;
