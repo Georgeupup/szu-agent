@@ -245,21 +245,39 @@ async def test_collect_turns_cards_into_text(home):
 # ------------------------------ 完整流程（真实对话图 + MCP 子进程，假的 iLink 服务） ------------------------------ #
 
 class FakeIlink:
+    """假的 iLink 服务：按 bot_token 分开投递消息（多人模式下每个用户一个 bot），记录每条回复是哪个 bot 发的。"""
+
     def __init__(self) -> None:
-        self.inbox: list[dict] = []
+        self.inbox: dict[str, list[dict]] = {}
         self.sent: list[dict] = []
         self.typing: list[int] = []
+        self.statuses: list[dict] = []       # 扫码绑定时 get_qrcode_status 依次返回的状态
+        self.status_params: list[dict] = []
+        self.qr_requests: list[dict] = []
+
+    def push(self, msg: dict, token: str = "BT") -> None:
+        self.inbox.setdefault(token, []).append(msg)
 
     async def handler(self, req: httpx.Request) -> httpx.Response:
-        body = json.loads(req.content or b"{}")
         path = req.url.path
+        token = req.headers.get("Authorization", "").removeprefix("Bearer ")
+        if path.endswith("get_qrcode_status"):
+            if self.statuses:
+                self.status_params.append(dict(req.url.params))
+                return httpx.Response(200, json=self.statuses.pop(0))
+            await asyncio.sleep(0.05)
+            return httpx.Response(200, json={"status": "wait"})
+        body = json.loads(req.content or b"{}")
+        if path.endswith("get_bot_qrcode"):
+            self.qr_requests.append(body)
+            return httpx.Response(200, json={"qrcode": "q1", "qrcode_img_content": "https://liteapp.weixin.qq.com/q/test"})
         if path.endswith("getupdates"):
-            if self.inbox:
-                return httpx.Response(200, json={"ret": 0, "msgs": [self.inbox.pop(0)], "get_updates_buf": "cursor-1"})
+            if self.inbox.get(token):
+                return httpx.Response(200, json={"ret": 0, "msgs": [self.inbox[token].pop(0)], "get_updates_buf": "cursor-1"})
             await asyncio.sleep(0.05)
             return httpx.Response(200, json={"ret": 0, "msgs": []})
         if path.endswith("sendmessage"):
-            self.sent.append(body["msg"])
+            self.sent.append({**body["msg"], "_bot": token})
         elif path.endswith("getconfig"):
             return httpx.Response(200, json={"ret": 0, "typing_ticket": "tt"})
         elif path.endswith("sendtyping"):
@@ -272,6 +290,16 @@ class FakeIlink:
             assert time.monotonic() < end, f"等了 {timeout} 秒只收到 {len(self.sent)} 条回复"
             time.sleep(0.05)
         return [m["item_list"][0]["text_item"]["text"] for m in self.sent]
+
+
+def wait_state(client, bind_id: str, want: str, timeout: float = 10) -> dict:
+    end = time.monotonic() + timeout
+    while True:
+        v = client.get(f"/api/wechat/bind/{bind_id}").json()
+        if v["state"] == want:
+            return v
+        assert time.monotonic() < end, f"绑定状态停在 {v}"
+        time.sleep(0.05)
 
 
 def test_wechat_reservation_flow_through_graph(logged_in, home):
@@ -288,14 +316,15 @@ def test_wechat_reservation_flow_through_graph(logged_in, home):
     app = create_app(mock=True, llm=llm, profile=ProfileStore(home / "p.json"), wechat=True,
                      public_url="http://localhost:8000", wechat_transport=httpx.MockTransport(fake.handler))
     with TestClient(app) as client:
-        fake.inbox += [text_msg(1, "你好", sender="stranger@im.wechat"), text_msg(2, "约周日晚8点A4羽毛球", ctx="ctx-a")]
+        fake.push(text_msg(1, "你好", sender="stranger@im.wechat"))
+        fake.push(text_msg(2, "约周日晚8点A4羽毛球", ctx="ctx-a"))
         texts = fake.wait_sent(1)
         assert all(m["to_user_id"] == OWNER for m in fake.sent)  # 陌生人的消息被忽略
         assert fake.sent[0]["context_token"] == "ctx-a"
         assert texts[0].startswith("【确认预约】") and "场地：羽毛球场 A4" in texts[0] and "回复「确认」" in texts[0]
 
-        fake.inbox.append(text_msg(2, "约周日晚8点A4羽毛球", ctx="ctx-a"))  # 重复投递：不处理
-        fake.inbox.append(text_msg(3, "确认", ctx="ctx-b"))
+        fake.push(text_msg(2, "约周日晚8点A4羽毛球", ctx="ctx-a"))  # 重复投递：不处理
+        fake.push(text_msg(3, "确认", ctx="ctx-b"))
         texts = fake.wait_sent(2)
         assert texts[1].startswith("已提交，记得付款")
         assert "付款要在学校页面完成" in texts[1] and "http://localhost:8000" in texts[1]
@@ -317,8 +346,51 @@ def test_wechat_reservation_flow_through_graph(logged_in, home):
     assert len(fake.sent) == 2
 
 
-def test_wechat_refuses_multiuser(home, monkeypatch):
-    monkeypatch.setenv("SZU_AGENT_MULTIUSER", "1")
-    AccountStore().save(Account(bot_token="BT", bot_id="bot1", owner_id=OWNER))
-    with pytest.raises(RuntimeError, match="单人模式"):
-        create_app(mock=True, llm=ScriptedChatModel(script=[]), profile=ProfileStore(home / "p.json"), wechat=True)
+def test_bind_from_web_then_chat_in_wechat(logged_in, home):
+    """网页上点“在微信里使用”：二维码 → 已扫码 → 手机上的数字填在网页 → 绑定成功，bot 立即开始收消息；解绑后停止。"""
+    llm = ScriptedChatModel(script=[AIMessage(content="第 12 周")])
+    fake = FakeIlink()
+    app = create_app(mock=True, llm=llm, profile=ProfileStore(home / "p.json"), wechat=True,
+                     wechat_transport=httpx.MockTransport(fake.handler))
+    with TestClient(app) as client:
+        assert client.get("/api/meta").json()["wechat"] is True
+        assert client.get("/api/wechat").json() == {"bound": False, "since": None, "running": False}
+
+        v = client.post("/api/wechat/bind").json()
+        assert v["state"] == "wait" and v["link"] == "https://liteapp.weixin.qq.com/q/test"
+        assert v["qrSvg"].startswith("<svg") and v["qrVersion"] == 1
+        assert fake.qr_requests == [{"local_token_list": []}]
+        bind_id = v["bindId"]
+        assert client.post(f"/api/wechat/bind/{bind_id}/pin", json={"code": "12"}).status_code == 409  # 还没要数字
+
+        fake.statuses += [{"status": "scaned"}, {"status": "need_verifycode"}]
+        wait_state(client, bind_id, "need_pin")
+        assert client.post(f"/api/wechat/bind/{bind_id}/pin", json={"code": "abc"}).status_code == 422
+        fake.statuses += [{"status": "scaned"}, {"status": "confirmed", "bot_token": "BT", "ilink_bot_id": "bot1",
+                                                 "ilink_user_id": OWNER}]
+        assert client.post(f"/api/wechat/bind/{bind_id}/pin", json={"code": "4321"}).json()["state"] == "checking"
+        done = wait_state(client, bind_id, "confirmed")
+        assert "qrSvg" not in done
+        assert fake.status_params[2]["verify_code"] == "4321" and "verify_code" not in fake.status_params[1]  # 数字随下一次轮询交给微信
+
+        acc = AccountStore().load()
+        assert acc.owner_id == OWNER and acc.web_url == "http://testserver"  # 记下从哪个网址绑定的
+        st = client.get("/api/wechat").json()
+        assert st["bound"] and st["running"]
+
+        fake.push(text_msg(1, "现在第几周"))
+        assert fake.wait_sent(1) == ["第 12 周"]
+
+        assert client.delete("/api/wechat").json() == {"ok": True, "existed": True}
+        assert client.get("/api/wechat").json()["bound"] is False
+        assert client.get(f"/api/wechat/bind/{bind_id}").status_code == 200  # 流程记录还在，但 bot 已停
+        fake.push(text_msg(2, "还在吗"))
+        time.sleep(0.5)
+        assert len(fake.sent) == 1
+
+
+def test_wechat_endpoints_off_by_default(home):
+    with TestClient(create_app(mock=True, llm=ScriptedChatModel(script=[]), profile=ProfileStore(home / "p.json"))) as client:
+        assert client.get("/api/meta").json()["wechat"] is False
+        assert client.get("/api/wechat").status_code == 404
+        assert client.post("/api/wechat/bind").status_code == 404

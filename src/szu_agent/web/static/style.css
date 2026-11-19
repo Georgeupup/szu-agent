@@ -517,6 +517,9 @@ main { padding: 96px 16px 140px; }
 .remember { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .login-err { margin: 0; font-size: 13px; color: var(--lychee); }
 .login .note { font-size: 12px; color: var(--muted); margin: 14px 0 0; text-align: center; }
+.wx-entry { margin: 18px 0 0; text-align: center; }
+.wx-entry .link, .login .wx-copy { border: 0; background: none; color: var(--accent); padding: 4px; font-size: 13px; }
+.wx-pin { margin-top: 12px; }
 
 /* ---------------- 记忆 ---------------- */
 .mem-section { font-size: 12px; font-weight: 500; color: var(--muted); letter-spacing: .12em; margin: 8px 0 10px; }

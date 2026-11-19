@@ -392,6 +392,11 @@ def main() -> None:
 
         store = AccountStore()
         if args.action == "login":
+            from . import users
+
+            if users.multiuser():
+                console.print("多人模式下每个人在网页上自己绑定（记忆 → 账号 → 在微信里使用），这里只能绑定单人模式。")
+                return
             asyncio.run(wechat_login())
         elif args.action == "status":
             import time

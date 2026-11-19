@@ -941,6 +941,7 @@ let auth = { loggedIn: false };
 let quota = null;     // 每日额度（多人模式默认每人每天 ¥1）；没开就是 null
 let demoMode = false, realUrl = "";  // 演示站：数据是假的、不连接学校，登录卡片不出现账号密码输入框
 let multiuser = false; // 部署到服务器给多人用：先用学校统一认证登录爱小荔，每个人的记忆和历史分开
+let wechatOn = false;  // 服务器开了微信通道：在这里扫码绑定，之后在微信里也能和爱小荔聊（同一个账号）
 let activeLogin = null; // 同一时间只保留一张可用的登录卡片
 
 async function refreshAuth() {
@@ -1205,6 +1206,17 @@ function renderAccount() {
     };
     box.append(row);
   }
+  if (wechatOn) fetch("/api/wechat").then((r) => r.json()).then((w) => {
+    const since = w.since ? new Date(w.since * 1000).toLocaleDateString("zh-CN", { month: "long", day: "numeric" }) : "";
+    const row = el("div", "mem", `<span class="k">微信</span><span class="v"${w.bound ? "" : ' style="color:var(--muted)"'}>${w.bound ? `已绑定${since ? `（${since}）` : ""}` : "未绑定"}</span><button>${w.bound ? "解除绑定" : "在微信里使用"}</button>`);
+    row.querySelector("button").onclick = async () => {
+      if (!w.bound) { switchView("chat"); addWechatCard(); return; }
+      if (!confirm("解除后微信里的爱小荔就不再回复你了（对话历史还在）。确定解除？")) return;
+      await fetch("/api/wechat", { method: "DELETE" }).catch(() => null);
+      renderAccount(); refreshWechatEntry();
+    };
+    box.append(row);
+  }).catch(() => {});
   fetch("/api/contact").then((r) => r.json()).then(({ phone }) => {
     const row = el("div", "mem", `<span class="k">联系手机</span><span class="v"${phone ? "" : ' style="color:var(--muted)"'}>${phone ? esc(phone) : "未填写"}</span><button>${phone ? "删除" : "填写"}</button>`);
     row.querySelector("button").onclick = async () => {
@@ -1213,6 +1225,108 @@ function renderAccount() {
     };
     box.append(row);
   }).catch(() => {});
+}
+
+// ---------------- 在微信里使用 ----------------
+// 绑定从已登录的网页发起：服务器知道是谁在绑定，扫出来的微信 bot 就属于这个账号（微信消息本身不决定身份）。
+// 扫码绑定由服务器转给微信；手机上要求输入数字时填在卡片里，这串数字只发给微信的绑定接口，不进对话
+let activeWx = null;
+async function refreshWechatEntry() {
+  const entry = $("#wxEntry");
+  if (!entry || !wechatOn || demoMode || (multiuser && !auth.appSession)) { if (entry) entry.hidden = true; return; }
+  const w = await fetch("/api/wechat").then((r) => r.json()).catch(() => null);
+  entry.hidden = !w || w.bound;
+}
+function addWechatCard() {
+  if (activeWx && document.body.contains(activeWx.card)) { activeWx.card.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+  showChatStarted();
+  const card = el("div", "login");
+  const scanTip = touch
+    ? "在微信里打开本页时，长按二维码识别；在手机浏览器里，可以截图后用微信「扫一扫」从相册选取"
+    : "用<strong>手机微信</strong>扫一扫";
+  card.innerHTML = `
+    <div class="confirm-head"><svg width="20" height="20"><use href="#lychee"/></svg>在微信里使用爱小荔</div>
+    <div class="login-body wx-scan">
+      <div class="qr-box"><img alt="微信绑定二维码" hidden><span class="spin"></span></div>
+      <p class="qr-tip">${scanTip}</p>
+      ${touch ? '<button class="link wx-copy" type="button" hidden>复制绑定链接（发到微信里点开）</button>' : ""}
+    </div>
+    <form class="login-body wx-pin" hidden autocomplete="off">
+      <p class="qr-tip">手机微信上显示了一串数字，填在这里</p>
+      <input name="code" inputmode="numeric" maxlength="12" placeholder="手机上显示的数字" required>
+      <button class="btn primary" type="submit">提交</button>
+      <p class="login-err" hidden></p>
+    </form>
+    <p class="note">绑定后直接在微信里给爱小荔发消息。只有扫码的这个微信能和它对话；它和网页是同一个账号，学校登录状态、对话历史、额度都共用。二维码只给自己扫，别人扫了就能用你的爱小荔。</p>`;
+  log.append(card);
+  scrollDown(true);
+  const st = { card, id: null, qrVersion: 0, timer: null, done: false, link: "" };
+  activeWx = st;
+  card.querySelector(".wx-copy")?.addEventListener("click", async (e) => {
+    try { await navigator.clipboard.writeText(st.link); e.target.textContent = "已复制，发到微信「文件传输助手」后点开"; }
+    catch { e.target.textContent = "复制失败，请截图扫码"; }
+  });
+  card.querySelector(".wx-pin").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = e.target.code.value.trim();
+    if (!/^\d{1,12}$/.test(code)) return;
+    e.target.code.value = "";
+    const r = await fetch(`/api/wechat/bind/${st.id}/pin`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }) }).then((x) => x.json()).catch(() => null);
+    if (r?.state) renderWx(st, r);
+  });
+  startWx(st);
+}
+async function startWx(st) {
+  clearTimeout(st.timer);
+  st.done = false; st.qrVersion = 0;
+  const box = st.card.querySelector(".qr-box");
+  box.querySelector("img").hidden = true;
+  if (!box.querySelector(".spin")) box.insertAdjacentHTML("beforeend", '<span class="spin"></span>');
+  const res = await fetch("/api/wechat/bind", { method: "POST" }).then((x) => x.json()).catch(() => null);
+  if (!res?.state) return renderWx(st, { state: "failed", error: res?.detail?.message || res?.detail || "连不上服务" });
+  st.id = res.bindId;
+  renderWx(st, res);
+}
+function renderWx(st, v) {
+  const card = st.card, tip = card.querySelector(".wx-scan .qr-tip"), pin = card.querySelector(".wx-pin");
+  const img = card.querySelector(".qr-box img");
+  if (v.qrSvg && v.qrVersion !== st.qrVersion) {
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(v.qrSvg);
+    img.hidden = false; card.querySelector(".qr-box .spin")?.remove();
+    if (st.qrVersion) tip.textContent = "二维码已刷新，请重新扫码";
+    st.qrVersion = v.qrVersion; st.link = v.link || "";
+    const copy = card.querySelector(".wx-copy"); if (copy) copy.hidden = !st.link;
+  }
+  pin.hidden = v.state !== "need_pin";
+  if (v.state === "scanned") tip.textContent = "已扫码，请在手机上确认";
+  if (v.state === "checking") tip.textContent = "正在验证…";
+  if (v.state === "need_pin") {
+    const err = pin.querySelector(".login-err");
+    err.hidden = !v.pinRetry; err.textContent = "数字不对，请看手机上最新显示的数字";
+    if (!touch) pin.code.focus();
+  }
+  if (v.state === "confirmed" || v.state === "already") {
+    st.done = true; clearTimeout(st.timer);
+    card.querySelector(".wx-scan").outerHTML = `<div class="result ok">✓ ${v.state === "already" ? "这个微信已经绑定过了" : "绑定成功"}，去微信里给爱小荔发条消息试试</div>`;
+    pin.remove();
+    refreshWechatEntry();
+    if (!$("#memoryView").hidden) renderAccount();
+    return;
+  }
+  if (v.state === "failed") {
+    st.done = true; clearTimeout(st.timer);
+    img.hidden = true; card.querySelector(".qr-box .spin")?.remove();
+    tip.innerHTML = `${esc(v.error || "绑定失败")} <button class="link">重试</button>`;
+    tip.querySelector("button").onclick = () => { tip.innerHTML = ""; startWx(st); };
+    return;
+  }
+  clearTimeout(st.timer);
+  st.timer = setTimeout(async () => {
+    if (st.done || !document.body.contains(card)) return;
+    const r = await fetch(`/api/wechat/bind/${st.id}`).then((x) => x.status === 404 ? { state: "failed", error: "绑定已过期" } : x.json()).catch(() => null);
+    renderWx(st, r?.state ? r : v);
+  }, 1500);
 }
 
 // ---------------- 输入 ----------------
@@ -1232,6 +1346,7 @@ input.addEventListener("keydown", (e) => {
 });
 $("#composer").addEventListener("submit", (e) => { e.preventDefault(); ask(input.value); });
 document.querySelectorAll(".suggests .pill").forEach((b) => b.addEventListener("click", () => ask(b.dataset.q)));
+$("#wxEntry button")?.addEventListener("click", addWechatCard);
 document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
 $("#newChat").addEventListener("click", () => {
   if (busy) return;
@@ -1248,6 +1363,8 @@ $("#accountBtn").addEventListener("click", async () => {
 tick(); setInterval(tick, 10_000);
 Promise.all([refreshAuth(), fetch("/api/meta").then((r) => r.json()).catch(() => ({}))]).then(([, m]) => {
   multiuser = !!m.multiuser;
+  wechatOn = !!m.wechat;
+  refreshWechatEntry();
   demoMode = !!m.mock; realUrl = m.realUrl || "";
   $("#modeChip").hidden = !m.mock;
   if (demoMode) {

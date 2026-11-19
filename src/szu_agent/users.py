@@ -101,6 +101,11 @@ def contact_path(user_id: str) -> Path:
     return user_dir(user_id) / "contact.json"
 
 
+def wechat_dir(user_id: str) -> Path:
+    """这个用户绑定的微信：bot 凭证、收消息游标、回复凭证（context_token）。单人模式就是 ~/.szu-agent/wechat/。"""
+    return user_dir(user_id) / "wechat"
+
+
 def thread_key(user_id: str, thread_id: str) -> str:
     """对话在 checkpointer 里的键。多人模式加上用户前缀：前端传来的对话 id 只在“自己名下”有意义，
     猜到别人的对话 id 也读不到（键不同），不需要每处都记得检查归属。单人模式保持原样，兼容已有历史。"""

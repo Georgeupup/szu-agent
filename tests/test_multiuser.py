@@ -265,3 +265,54 @@ def test_login_identify_needs_mfa(multi, home, monkeypatch):
         start = client.post("/api/auth/qr", json={"realm": "main"}).json()
         polls = [client.get(f"/api/auth/qr/{start['loginId']}").json() for _ in range(5)]
         assert polls[-1]["state"] == "confirmed" and polls[-1]["mfa"]["mfaId"]
+
+
+def test_wechat_binding_is_per_user(multi, home):
+    """A 在网页上绑定微信：bot 属于 A（身份来自 A 的会话，不来自微信消息）。B 看不到、动不了 A 的绑定流程和 bot；
+    A 的微信消息进 A 的对话；重启后按用户目录把 A 的 bot 拉起来。"""
+    import time
+
+    import httpx
+
+    from szu_agent.channels.ilink import AccountStore
+    from szu_agent.web.app import create_app
+
+    from .test_wechat import FakeIlink, text_msg, wait_state
+
+    fake = FakeIlink()
+    llm = ScriptedChatModel(script=[AIMessage(content="A 的回答"), AIMessage(content="重启后也是 A")])
+
+    def app():
+        return create_app(mock=True, llm=llm, wechat=True, wechat_transport=httpx.MockTransport(fake.handler))
+
+    with TestClient(app()) as client:
+        ta, tb = login(client, A), login(client, B)
+        use(client, ta)
+        bind_id = client.post("/api/wechat/bind").json()["bindId"]
+
+        use(client, tb)
+        assert client.get(f"/api/wechat/bind/{bind_id}").status_code == 404
+        assert client.post(f"/api/wechat/bind/{bind_id}/pin", json={"code": "1"}).status_code == 404
+
+        use(client, ta)
+        fake.statuses.append({"status": "confirmed", "bot_token": "BT-A", "ilink_bot_id": "botA", "ilink_user_id": "wx-a"})
+        wait_state(client, bind_id, "confirmed")
+        ua, ub = users.user_id_for(A), users.user_id_for(B)
+        assert AccountStore(ua).load().owner_id == "wx-a" and AccountStore(ub).load() is None
+        assert client.get("/api/wechat").json()["bound"] is True
+
+        use(client, tb)
+        assert client.get("/api/wechat").json()["bound"] is False
+        assert client.delete("/api/wechat").json()["existed"] is False  # B 解绑不会动到 A
+        assert AccountStore(ua).load() is not None
+
+        fake.push(text_msg(1, "A 在微信里问", sender="wx-a"), token="BT-A")
+        assert fake.wait_sent(1) == ["A 的回答"] and fake.sent[0]["_bot"] == "BT-A"
+        assert client.get("/api/threads").json()["items"] == []          # B 的历史里没有
+        use(client, ta)
+        assert [t["title"] for t in client.get("/api/threads").json()["items"]] == ["A 在微信里问"]
+
+    with TestClient(app()):  # 重启：已绑定的 bot 随服务启动
+        fake.push(text_msg(2, "重启了", sender="wx-a"), token="BT-A")
+        assert fake.wait_sent(2)[1] == "重启后也是 A"
+        time.sleep(0.1)

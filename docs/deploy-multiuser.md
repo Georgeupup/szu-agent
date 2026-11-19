@@ -124,3 +124,16 @@ SZU_AGENT_HOST=127.0.0.1 SZU_AGENT_MULTIUSER=1 SZU_AGENT_COOKIE_SECURE=1 uv run 
 - 学校登录状态加密存储（现在靠文件权限保护）
 - 进程重启后，进行中的预约确认令牌会失效（令牌只存在内存里）
 - 用户多了以后把 SQLite 换成 Postgres（checkpointer 有现成的 Postgres 版本）
+
+## 微信通道（可选，默认关闭）
+
+开启后网页上出现“在微信里使用”，每个人用自己的微信扫码绑定（见 [设计说明 §10](design.md)）。和多人模式开关一样放在 systemd drop-in 里：
+
+```bash
+printf '[Service]\nEnvironment=SZU_AGENT_WECHAT=1\nEnvironment=SZU_AGENT_PUBLIC_URL=https://你的域名\n' \
+  | sudo tee /etc/systemd/system/szu-agent.service.d/wechat.conf
+sudo systemctl daemon-reload && sudo systemctl restart szu-agent
+```
+
+`SZU_AGENT_PUBLIC_URL` 是微信里提示“去网页上登录/付款”时给的地址。每个绑定的用户占一条到 ilinkai.weixin.qq.com 的长轮询连接。
+公开开启前先确认微信对“他人绑定”的要求（协议里他人绑定需要运营者做微信支付实名）。

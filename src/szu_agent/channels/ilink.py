@@ -28,7 +28,6 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from ..campus.session import agent_home
 
 log = logging.getLogger(__name__)
 
@@ -74,9 +73,10 @@ def random_uin() -> str:
 class Account:
     bot_token: str
     bot_id: str
-    owner_id: str  # 扫码绑定的那个微信用户（ilink_user_id）：单人模式下只听他的
+    owner_id: str  # 扫码绑定的那个微信用户（ilink_user_id）：只听他的
     base_url: str = BASE_URL
     created_at: float = 0.0
+    web_url: str = ""  # 从哪个网址绑定的：微信里提示“去网页上登录”时给这个地址
 
     def __repr__(self) -> str:  # 防止 token 因为日志/异常打印而泄露
         return f"Account(bot_id={self.bot_id!r}, owner_id=***, bot_token=***)"
@@ -84,10 +84,11 @@ class Account:
     __str__ = __repr__
 
 
-def wechat_dir() -> Path:
-    from ..users import private_dir
+def wechat_dir(user_id: str = "local") -> Path:
+    from .. import users
 
-    return private_dir(agent_home() / "wechat")
+    users.private_dir(users.user_dir(user_id))
+    return users.private_dir(users.wechat_dir(user_id))
 
 
 def write_private(path: Path, data: dict[str, Any]) -> None:
@@ -104,8 +105,10 @@ def write_private(path: Path, data: dict[str, Any]) -> None:
 
 
 class AccountStore:
-    def __init__(self, path: Path | None = None) -> None:
-        self.path = path or wechat_dir() / "account.json"
+    """一个爱小荔用户绑定的微信 bot（每个用户各自扫码，各有一个 bot）。"""
+
+    def __init__(self, user_id: str = "local", path: Path | None = None) -> None:
+        self.path = path or wechat_dir(user_id) / "account.json"
 
     def load(self) -> Account | None:
         try:

@@ -10,14 +10,16 @@
   通知面板、充值卡片   把界面工具的参数转成文字；充值给校园卡服务大厅的链接（微信里直接能点开）。
   付款卡片   付款要在学校页面完成，提示去网页上的付款卡片。
 
-身份：只认 iLink 给的发送者 id，并且只听扫码绑定的那个人（account.owner_id），不按消息内容认人。
-目前只用于单人模式（user_id=local）；多人模式需要“网页生成一次性绑定码 → 微信里发送”把微信 id 绑到 user_id，还没做。
+身份：绑定从**已登录的网页**发起（网页上点“在微信里使用”→ 扫码），所以扫出来的 bot 属于发起绑定的那个爱小荔用户，
+身份来自服务器端会话，不来自微信消息。每个用户各有一个 bot（各自的凭证、游标、对话），bot 只听扫码的那个微信（account.owner_id）。
+微信和网页是同一个账号：学校登录状态、历史、记忆、额度都共用。单人模式下 user_id 就是 local（也可以用 szu-agent wechat login 绑定）。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import secrets
 import time
@@ -29,9 +31,12 @@ from typing import Any, Awaitable, Callable
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
+from urllib.parse import urlparse
+
 from .. import users
+from . import ilink
 from .ilink import (ITEM_FILE, ITEM_IMAGE, ITEM_TEXT, ITEM_VIDEO, ITEM_VOICE, MSG_BOT, STALE_TOKEN, Account,
-                    IlinkClient, IlinkError, wechat_dir, write_private)
+                    AccountStore, IlinkClient, IlinkError, wechat_dir, write_private)
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +61,12 @@ LOGIN_HINTS = {
 }
 
 
+def web_place(url: str) -> str:
+    """“去网页上做”的说法：本机地址手机打不开，要说清是哪台电脑。"""
+    host = urlparse(url).hostname or ""
+    return f"在运行爱小荔的那台电脑上打开 {url}" if host in ("127.0.0.1", "localhost", "::1") else f"打开爱小荔网页 {url}"
+
+
 @dataclass
 class ChatHost:
     """微信通道需要的对话能力，由 web/app.py 提供（和 /api/chat、/api/resume 走的是同一套）。"""
@@ -71,10 +82,10 @@ class ChatHost:
 class BridgeState:
     """收消息的游标、每个发送者当前的对话和最近的 context_token。context_token 是回复凭证，文件权限 600。"""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, user_id: str = users.LOCAL) -> None:
         import json
 
-        self.path = path or wechat_dir() / "state.json"
+        self.path = path or wechat_dir(user_id) / "state.json"
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
@@ -336,8 +347,10 @@ class WeChatBridge:
     def __init__(self, client: IlinkClient, account: Account, host: ChatHost, *,
                  state: BridgeState | None = None, user_id: str = users.LOCAL) -> None:
         self.client, self.account, self.host = client, account, host
-        self.state = state or BridgeState()
+        self.state = state or BridgeState(user_id=user_id)
         self.user_id = user_id
+        # 配置的公开地址优先；其次是用户当初绑定时所在的网址；都没有就是本机地址
+        self.web_url = os.environ.get("SZU_AGENT_PUBLIC_URL") or account.web_url or host.web_url
         self.locks: dict[str, asyncio.Lock] = {}
         self.seen: OrderedDict[str, None] = OrderedDict()
         self.tasks: set[asyncio.Task] = set()
@@ -495,13 +508,13 @@ class WeChatBridge:
                     render = notice_board_text if call["name"] == "show_notice_board" else recharge_text
                     parts.append(render(call.get("args") or {}))
                 if (code := ev.get("code")) in LOGIN_HINTS:
-                    hint = (f"{LOGIN_HINTS[code]}：微信里不能输入密码和验证码，请在电脑上打开爱小荔网页"
-                            f"（{self.host.web_url}）完成，然后回来跟我说「好了」。")
+                    hint = (f"{LOGIN_HINTS[code]}：密码和验证码不能在微信里输入，请{web_place(self.web_url)} 完成。"
+                            "网页和微信是同一个爱小荔账号，那边弄好后回来跟我说「好了」。")
                     if hint not in hints:
                         hints.append(hint)
                 if ev.get("booking"):
-                    hints.append(f"付款要在学校页面完成：请在电脑上打开爱小荔网页（{self.host.web_url}），"
-                                 "这个对话在“历史会话”里，付款卡片上有付款按钮。未支付的预约会被学校自动取消。")
+                    hints.append(f"付款要在学校页面完成：请{web_place(self.web_url)}，"
+                                 "这个对话在“历史”里，付款卡片上有付款按钮。未支付的预约会被学校自动取消。")
             elif kind == "confirm":
                 confirm = ev
             elif kind == "error":
@@ -543,3 +556,173 @@ class WeChatBridge:
                 await self.client.send_typing(peer, ticket, False)
             except Exception:  # noqa: BLE001
                 pass
+
+
+# ------------------------------ 网页上绑定 ------------------------------ #
+
+BIND_TTL = 10 * 60   # 一次绑定流程最长保留多久（ilink.login 自己 8 分钟就超时）
+FIRST_QR_WAIT = 20.0
+PIN_WAIT = 5 * 60
+
+
+class BindFlow:
+    """网页上的一次扫码绑定：在后台任务里跑 ilink.login，网页轮询状态、提交手机上显示的数字。
+
+    状态：starting → wait（二维码已出）→ scanned → [need_pin → checking] → confirmed / already / failed
+    bindId 随机，只发给发起绑定的浏览器；查询时还要核对是不是同一个用户。"""
+
+    def __init__(self, user_id: str, web_url: str = "") -> None:
+        self.id = secrets.token_urlsafe(16)
+        self.user_id, self.web_url = user_id, web_url
+        self.created = time.monotonic()
+        self.state, self.error = "starting", None
+        self.link: str | None = None
+        self.qr_version, self._svg = 0, ""
+        self.pin: asyncio.Future | None = None
+        self.pin_tries = 0
+        self.first_qr = asyncio.Event()
+        self.task: asyncio.Task | None = None
+
+    def show_qr(self, link: str) -> None:
+        self.link, self.state = link, "wait"
+        self.qr_version += 1
+        self._svg = ""
+        self.first_qr.set()
+
+    def scanned(self) -> None:
+        if self.state in ("wait", "starting"):
+            self.state = "scanned"
+
+    async def ask_pin(self) -> str:
+        self.pin_tries += 1
+        self.state = "need_pin"
+        self.pin = asyncio.get_running_loop().create_future()
+        try:
+            return await asyncio.wait_for(self.pin, PIN_WAIT)
+        except asyncio.TimeoutError:
+            raise IlinkError("LOGIN_EXPIRED", "等待输入数字超时，请重新绑定") from None
+
+    def submit_pin(self, code: str) -> bool:
+        if self.state != "need_pin" or self.pin is None or self.pin.done():
+            return False
+        self.pin.set_result(code)
+        self.state = "checking"
+        return True
+
+    def view(self) -> dict[str, Any]:
+        from ..campus.recharge import qr_svg
+
+        if self.link and not self._svg:
+            self._svg = qr_svg(self.link)
+        out: dict[str, Any] = {"bindId": self.id, "state": self.state, "qrVersion": self.qr_version}
+        if self.link and self.state in ("wait", "scanned", "need_pin", "checking"):
+            out.update(link=self.link, qrSvg=self._svg)
+        if self.state == "need_pin":
+            out["pinRetry"] = self.pin_tries > 1  # 又要数字 = 上次的不对
+        if self.error:
+            out["error"] = self.error
+        return out
+
+
+class WeChatManager:
+    """所有用户的微信 bot：启动时把已绑定的都拉起来；网页上绑定成功就启动这个人的，解绑就停掉。"""
+
+    def __init__(self, host: ChatHost, *, multi: bool, transport: Any = None) -> None:
+        self.host, self.multi, self.transport = host, multi, transport
+        self.bridges: dict[str, tuple[WeChatBridge, asyncio.Task]] = {}
+        self.flows: dict[str, BindFlow] = {}
+
+    def bound_users(self) -> list[str]:
+        if not self.multi:
+            return [users.LOCAL] if users.wechat_dir(users.LOCAL).joinpath("account.json").exists() else []
+        root = users.user_dir(users.LOCAL) / "users"
+        return sorted(p.parent.parent.name for p in root.glob("*/wechat/account.json")
+                      if users.valid_user_id(p.parent.parent.name) and p.parent.parent.name != users.LOCAL)
+
+    def start_all(self) -> None:
+        for uid in self.bound_users():
+            if (acc := AccountStore(uid).load()) is not None:
+                self.start(uid, acc)
+
+    def start(self, user_id: str, account: Account) -> WeChatBridge:
+        old = self.bridges.pop(user_id, None)
+        if old:
+            old[1].cancel()
+        client = IlinkClient(account.bot_token, account.base_url, transport=self.transport)
+        bridge = WeChatBridge(client, account, self.host, user_id=user_id)
+        self.bridges[user_id] = (bridge, asyncio.create_task(bridge.run()))
+        return bridge
+
+    async def stop(self, user_id: str) -> None:
+        if entry := self.bridges.pop(user_id, None):
+            bridge, task = entry
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await bridge.client.aclose()
+
+    async def unbind(self, user_id: str) -> bool:
+        await self.stop(user_id)
+        existed = AccountStore(user_id).delete()
+        (users.wechat_dir(user_id) / "state.json").unlink(missing_ok=True)
+        return existed
+
+    def status(self, user_id: str) -> dict[str, Any]:
+        acc = AccountStore(user_id).load() if users.wechat_dir(user_id).exists() else None
+        return {"bound": acc is not None, "since": acc.created_at if acc else None,
+                "running": user_id in self.bridges}
+
+    # ---- 绑定 ----
+
+    def flow(self, bind_id: str, user_id: str) -> BindFlow | None:
+        f = self.flows.get(bind_id)
+        return f if f is not None and f.user_id == user_id else None  # 别人的 bindId 当作不存在
+
+    async def begin_bind(self, user_id: str, web_url: str = "") -> BindFlow:
+        now = time.monotonic()
+        for fid, f in list(self.flows.items()):  # 同一个人重新开始，或者过期了：丢掉旧的
+            if f.user_id == user_id or now - f.created > BIND_TTL:
+                if f.task:
+                    f.task.cancel()
+                self.flows.pop(fid, None)
+        flow = BindFlow(user_id, web_url)
+        self.flows[flow.id] = flow
+        flow.task = asyncio.create_task(self._run_bind(flow))
+        waiter = asyncio.create_task(flow.first_qr.wait())
+        await asyncio.wait({waiter, flow.task}, timeout=FIRST_QR_WAIT, return_when=asyncio.FIRST_COMPLETED)
+        waiter.cancel()
+        if flow.state == "starting":
+            flow.state, flow.error = "failed", flow.error or "没有拿到微信绑定二维码，稍后再试"
+        return flow
+
+    async def _run_bind(self, flow: BindFlow) -> None:
+        store = AccountStore(flow.user_id)
+        old = store.load()
+        client = IlinkClient(transport=self.transport)
+        try:
+            account = await ilink.login(client, show_qr=flow.show_qr, ask_pin=flow.ask_pin, on_scanned=flow.scanned,
+                                        local_tokens=[old.bot_token] if old else None)
+            account.web_url = flow.web_url
+            store.save(account)
+            self.start(flow.user_id, account)
+            flow.state = "confirmed"
+        except IlinkError as exc:
+            if exc.code == "ALREADY_BOUND" and old is not None:
+                flow.state = "already"  # 这个微信已经绑在这个用户的 bot 上了，原来的凭证继续用
+                if flow.user_id not in self.bridges:
+                    self.start(flow.user_id, old)
+            else:
+                flow.state, flow.error = "failed", exc.message
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("微信绑定失败：%s", type(exc).__name__)
+            flow.state, flow.error = "failed", "连不上微信的绑定服务，稍后再试"
+        finally:
+            await client.aclose()
+
+    async def aclose(self) -> None:
+        for f in self.flows.values():
+            if f.task:
+                f.task.cancel()
+        for uid in list(self.bridges):
+            await self.stop(uid)
