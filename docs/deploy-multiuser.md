@@ -127,13 +127,12 @@ SZU_AGENT_HOST=127.0.0.1 SZU_AGENT_MULTIUSER=1 SZU_AGENT_COOKIE_SECURE=1 uv run 
 
 ## 微信通道（可选，默认关闭）
 
-开启后网页上出现“在微信里使用”，每个人用自己的微信扫码绑定（见 [设计说明 §10](design.md)）。和多人模式开关一样放在 systemd drop-in 里：
+开启后网页上出现“在微信里使用”，每个人用自己的微信扫码绑定（见 [设计说明 §10](design.md)）。和演示站开关一样，告诉部署脚本一次就会记住：
 
 ```bash
-printf '[Service]\nEnvironment=SZU_AGENT_WECHAT=1\nEnvironment=SZU_AGENT_PUBLIC_URL=https://你的域名\n' \
-  | sudo tee /etc/systemd/system/szu-agent.service.d/wechat.conf
-sudo systemctl daemon-reload && sudo systemctl restart szu-agent
+WECHAT=on bash setup-server.sh <服务器公网IP>     # 写进 /etc/systemd/system/szu-agent.service.d/wechat.conf；WECHAT=off 关掉
 ```
 
-`SZU_AGENT_PUBLIC_URL` 是微信里提示“去网页上登录/付款”时给的地址。每个绑定的用户占一条到 ilinkai.weixin.qq.com 的长轮询连接。
-公开开启前先确认微信对“他人绑定”的要求（协议里他人绑定需要运营者做微信支付实名）。
+drop-in 里有 `SZU_AGENT_WECHAT=1` 和 `SZU_AGENT_PUBLIC_URL`（微信里提示“去网页上登录/付款”时给的地址，取真实服务的网址）。
+每个绑定的用户占一条到 ilinkai.weixin.qq.com 的长轮询连接；发起绑定和提交数字的接口在 Nginx 上和登录接口一起限流。
+协议里“他人绑定”需要运营者做微信支付实名，现在用的是本人绑定（每个人扫自己的码），如果微信那边拒绝要回来看这里。

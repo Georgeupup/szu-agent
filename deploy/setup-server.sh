@@ -9,6 +9,8 @@
 #           CAMPUS_PROXY=http://国内IP:18888 bash setup-server.sh <IP>   （只需一次；CAMPUS_PROXY=off 关掉）
 #   不要演示站：DEMO=off bash setup-server.sh <IP>   （只需一次，记在 /etc/szu-agent/no-demo；DEMO=on 恢复）
 #           关掉后 http（80 端口）全部跳转到 https 的真实服务
+#   微信通道：WECHAT=on bash setup-server.sh <IP>   （只需一次，写进 drop-in wechat.conf；WECHAT=off 关掉）
+#           网页上出现“在微信里使用”，每个人扫码绑定自己的微信；需要能访问 ilinkai.weixin.qq.com
 #
 # 做的事：建 szu 账号 → 装 nginx、uv → 解压代码 → uv sync → systemd 两个服务（真实服务多人模式、演示站）
 #        → 服务器密钥（已有就不动！换了所有人的 user_id 都会变）→ 证书 → nginx → 启动并自检
@@ -139,6 +141,13 @@ elif [ -n "${CAMPUS_PROXY:-}" ]; then
   printf '[Service]\nEnvironment=SZU_AGENT_CAMPUS_PROXY=%s\n' "$CAMPUS_PROXY" > "$D/campus-proxy.conf"
 fi
 
+# 微信通道（只给真实服务；演示站是共用账号，不能开）。设置一次后保留，WECHAT=off 删除
+if [ "${WECHAT:-}" = off ]; then
+  rm -f "$D/wechat.conf"
+elif [ "${WECHAT:-}" = on ]; then
+  printf '[Service]\nEnvironment=SZU_AGENT_WECHAT=1\nEnvironment=SZU_AGENT_PUBLIC_URL=%s\n' "$REAL_URL" > "$D/wechat.conf"
+fi
+
 # 演示站上显示“去真实服务”的链接
 mkdir -p /etc/systemd/system/szu-agent-demo.service.d
 printf '[Service]\nEnvironment=SZU_AGENT_REAL_URL=%s\n' "$REAL_URL" > /etc/systemd/system/szu-agent-demo.service.d/real-url.conf
@@ -162,6 +171,9 @@ if [ -n "$WITH_DEMO" ]; then
   echo "演示站（应为 mock:true）：      $(curl -s http://127.0.0.1/api/meta)"
 else
   echo "演示站已关闭；http 跳转到：     $(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/)"
+fi
+if [ -f "$D/wechat.conf" ]; then
+  echo "微信通道（meta 里应为 wechat:true）：ilinkai.weixin.qq.com $(curl -s -o /dev/null -w '%{http_code} 首字节 %{time_starttransfer}s' https://ilinkai.weixin.qq.com/ || echo 连不上)"
 fi
 if [ -f "$D/campus-proxy.conf" ]; then
   P="$(sed -n 's/^Environment=SZU_AGENT_CAMPUS_PROXY=//p' "$D/campus-proxy.conf")"
