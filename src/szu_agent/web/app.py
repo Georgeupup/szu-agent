@@ -305,22 +305,34 @@ async def _call_tool(runtime: AgentRuntime, name: str, args: dict, user_id: str 
         users.current_user.reset(token)
 
 
-def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, profile: ProfileStore | None = None) -> FastAPI:
+def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, profile: ProfileStore | None = None,
+               wechat: bool | None = None, public_url: str | None = None, wechat_transport: Any = None) -> FastAPI:
+    """wechat：同时开启微信通道（szu-agent wechat login 绑定过才行，只支持单人模式）。
+    public_url：微信里提示“去网页上登录/付款”时给的地址。wechat_transport 只给测试用（httpx.MockTransport）。"""
     load_dotenv()
     mock = mock if mock is not None else os.environ.get("SZU_AGENT_MOCK") == "1"
+    wechat = wechat if wechat is not None else os.environ.get("SZU_AGENT_WECHAT") == "1"
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # 整个服务共享一个 MCP 长连接；不同对话靠 thread_id 隔离，不同用户靠请求元数据里的 user_id 隔离
         async with open_runtime(mock=mock, llm=llm, profile=profile) as runtime:
             app.state.runtime = runtime
+            wx_task = start_wechat(app) if wechat else None
             yield
+            if wx_task:
+                wx_task.cancel()
+                await asyncio.gather(wx_task, return_exceptions=True)
+                await app.state.wechat.client.aclose()
             await turns.shutdown()
             await pool.aclose()
 
     app = FastAPI(title="爱小荔", lifespan=lifespan)
     turns = TurnRunner()
     multi = users.multiuser()
+    if wechat and multi:
+        # 多人模式要先把微信 id 绑到学号算出的 user_id（网页生成绑定码），还没做；认不出人就不能退回 local
+        raise RuntimeError("微信通道目前只支持单人模式")
     accounts = AccountStore() if multi else None
     # Web 进程自己的校园客户端（每个用户一个）：只用于附件这类需要把文件直接交给浏览器的场景，
     # 和 MCP 进程共享同一份登录凭证文件
@@ -330,6 +342,36 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
 
     def rt() -> AgentRuntime:
         return app.state.runtime
+
+    # ------------------------------ 微信通道 ------------------------------ #
+    # 和 /api/chat、/api/resume 同一套：同一个 TurnRunner（同一对话同时只跑一轮）、同一个 checkpointer（确认状态在图里）、
+    # 同一份历史会话和额度。微信里聊的对话在网页“历史会话”里也能打开，确认也可以在网页卡片上点。
+
+    def start_wechat(app: FastAPI) -> asyncio.Task | None:
+        from ..channels.ilink import AccountStore, IlinkClient
+        from ..channels.wechat import ChatHost, WeChatBridge
+
+        account = AccountStore().load()
+        if account is None:
+            print("微信通道没有启动：还没绑定微信，先运行 szu-agent wechat login", file=sys.stderr, flush=True)
+            return None
+
+        async def start(thread_id: str, inputs: Any, user: str) -> asyncio.Queue | None:
+            config = _config(thread_id, user)
+            key = config["configurable"]["thread_id"]
+            return None if turns.busy(key) else turns.start(key, rt().graph, inputs, config)
+
+        async def pending(thread_id: str, user: str) -> tuple[dict | None, bool]:
+            state = await rt().graph.aget_state(_config(thread_id, user))
+            if not state.interrupts:
+                return None, False
+            return state.interrupts[0].value, _stale(state.created_at)
+
+        host = ChatHost(start=start, pending=pending, touch=rt().threads.touch, quota=quota_of,
+                        web_url=public_url or os.environ.get("SZU_AGENT_PUBLIC_URL") or "http://localhost:8000")
+        client = IlinkClient(account.bot_token, account.base_url, transport=wechat_transport)
+        app.state.wechat = WeChatBridge(client, account, host)
+        return asyncio.create_task(app.state.wechat.run())
 
     # ------------------------------ 当前用户 ------------------------------ #
     # 单人模式：永远是 local（不需要应用登录，和以前一样）。
@@ -951,7 +993,18 @@ def main() -> None:
     parser.add_argument("--host", default=default_host(),
                         help="监听地址。默认 127.0.0.1；在 Docker 容器里默认 0.0.0.0（否则端口映射进不来）")
     parser.add_argument("--port", type=int, default=int(os.environ.get("SZU_AGENT_PORT", "8000")))
+    parser.add_argument("--wechat", action="store_true",
+                        help="同时开启微信通道：在微信里和爱小荔聊天（先运行 szu-agent wechat login 绑定）")
     args = parser.parse_args()
+    if args.wechat:
+        from ..channels.ilink import AccountStore
+
+        if users.multiuser():
+            print("微信通道目前只支持单人模式（不能和 SZU_AGENT_MULTIUSER=1 一起用）。", file=sys.stderr)
+            raise SystemExit(1)
+        if AccountStore().load() is None:
+            print("还没绑定微信：先运行 szu-agent wechat login，用手机微信扫码。", file=sys.stderr)
+            raise SystemExit(1)
 
     if not port_available(args.host, args.port):
         print(f"端口 {args.port} 已被其他程序占用（可能是之前开的爱小荔还没关）。", file=sys.stderr)
@@ -969,7 +1022,10 @@ def main() -> None:
         print(f"  正在监听 {args.host}：同一网络里的其他设备也能访问这个页面（它能使用你的校园登录凭证）。", flush=True)
         if in_container():
             print("  Docker 建议这样映射端口，只让本机访问：docker run -p 127.0.0.1:8000:8000 ...", flush=True)
-    uvicorn.run(create_app(mock=args.mock), host=args.host, port=args.port, log_level="warning")
+    if args.wechat:
+        print("  微信通道已开启：在微信里给爱小荔发消息即可（登录、付款等需要在这个网页上完成）。", flush=True)
+    uvicorn.run(create_app(mock=args.mock, wechat=args.wechat or None, public_url=os.environ.get("SZU_AGENT_PUBLIC_URL") or f"http://{shown}:{args.port}"),
+                host=args.host, port=args.port, log_level="warning")
 
 
 def port_available(host: str, port: int) -> bool:

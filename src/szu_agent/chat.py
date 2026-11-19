@@ -16,6 +16,8 @@
     szu-agent log [正则]        # 打印诊断日志里最近的相关行（默认：二次验证和事务中心）
     szu-agent kb-build 奖学金   # 把 resource/kb-raw/奖学金 整理成 knowledge/docs/scholarship/*.md（需要 uv run --group kb）
     szu-agent fetch 关键词 [--include 正则] [--exclude 正则]  # 把公文通里的一类公告和附件下载到 resource/kb-raw/（整理资料库用）
+    szu-agent wechat login      # 用手机微信扫码，把爱小荔绑定到你的微信（之后 szu-agent-web --wechat 开启微信通道）
+    szu-agent wechat status / logout
 """
 
 from __future__ import annotations
@@ -198,6 +200,50 @@ async def amain(mock: bool) -> None:
         await ctx.__aexit__(None, None, None)
 
 
+async def wechat_login() -> None:
+    """微信 iLink 扫码绑定。手机上出现数字时在终端输入（它只发给微信的绑定接口，不进对话）。"""
+    import io
+
+    import qrcode
+    import qrcode.image.svg
+
+    from .channels.ilink import AccountStore, IlinkClient, IlinkError, login as ilink_login, wechat_dir
+
+    store = AccountStore()
+    old = store.load()
+    path = wechat_dir() / "login-qr.svg"
+
+    def show_qr(content: str) -> None:
+        qr = qrcode.QRCode(border=1)
+        qr.add_data(content)
+        try:
+            qr.print_ascii(invert=True)  # 终端字体不合适时扫不出来，所以同时存一张图片
+        except UnicodeEncodeError:  # 老的 GBK 控制台画不了方块字符，只用图片
+            pass
+        buf = io.BytesIO()
+        qrcode.make(content, image_factory=qrcode.image.svg.SvgPathImage, box_size=10, border=2).save(buf)
+        path.write_bytes(buf.getvalue())
+        console.print(f"请用[bold]手机微信[/bold]扫码（终端里扫不出来就打开这张图片：{path}）")
+        webbrowser.open(path.as_uri())
+
+    async def ask_pin() -> str:
+        return await asyncio.to_thread(console.input, "手机微信上显示了数字，请输入：")
+
+    client = IlinkClient()
+    try:
+        account = await ilink_login(client, show_qr=show_qr, ask_pin=ask_pin,
+                                    on_scanned=lambda: console.print("已扫码，请在手机上确认…"),
+                                    local_tokens=[old.bot_token] if old else None)
+        store.save(account)
+        console.print(f"[green]✓ 微信绑定成功[/green]，凭证保存在 {store.path}（仅本机可读）")
+        console.print("启动：uv run szu-agent-web --wechat，然后在微信里给爱小荔发消息。只有你自己的微信能和它对话。")
+    except IlinkError as exc:
+        console.print(f"[red]微信绑定失败：{exc.message}[/red]")
+    finally:
+        path.unlink(missing_ok=True)
+        await client.aclose()
+
+
 async def login(mock: bool, use_password: bool) -> None:
     store = SessionStore(mock=mock)
     cas = make_cas(mock=mock, store=store)
@@ -262,6 +308,8 @@ def main() -> None:
     p_kb.add_argument("--category", default="scholarship", help="写到 knowledge/docs/ 下的哪个目录")
     p_usage = sub.add_parser("usage", help="模型用量：token、缓存命中率、估算花费")
     p_usage.add_argument("--days", type=int, default=7)
+    p_wx = sub.add_parser("wechat", help="微信通道：扫码绑定 / 查看 / 解除（启动用 szu-agent-web --wechat）")
+    p_wx.add_argument("action", choices=["login", "status", "logout"])
     p_logout = sub.add_parser("logout", help="删除本机保存的登录凭证")
     p_logout.add_argument("--mock", action="store_true")
     args = parser.parse_args()
@@ -339,6 +387,21 @@ def main() -> None:
             console.print(f"  {d['day']}  {d['calls']:>4} 次  输入 {d['input']:>9,}  命中率 {pct(d['hitRate']):>6}  "
                           f"输出 {d['output']:>8,}  ¥{d['cost'] or 0:.4f}", markup=False)
         console.print(f"价格来源 {SOURCE_URL}（{VERIFIED_AT} 核对），以 DeepSeek 后台账单为准", markup=False)
+    elif args.cmd == "wechat":
+        from .channels.ilink import AccountStore
+
+        store = AccountStore()
+        if args.action == "login":
+            asyncio.run(wechat_login())
+        elif args.action == "status":
+            import time
+
+            acc = store.load()
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(acc.created_at)) if acc else ""
+            console.print(f"已绑定微信（bot {acc.bot_id[:8]}…，绑定于 {when}）" if acc
+                          else "还没绑定微信：运行 szu-agent wechat login", markup=False)
+        else:
+            console.print("已删除本机的微信登录凭证" if store.delete() else "本来就没有绑定微信")
     elif args.cmd == "logout":
         SessionStore(mock=args.mock).clear()
         console.print("已退出登录")

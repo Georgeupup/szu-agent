@@ -187,6 +187,8 @@ def stamp_user_messages(messages: list[AnyMessage]) -> list[AnyMessage]:
     out: list[AnyMessage] = []
     for m in messages:
         stamp = time_stamp(m.additional_kwargs.get("sent_at")) if isinstance(m, HumanMessage) else None
+        if stamp and m.additional_kwargs.get("channel") == "wechat":
+            stamp += " · 来自微信"  # 微信里没有卡片：模型据此换说法（见系统提示“从微信发来的消息”）
         out.append(m.model_copy(update={"content": f"[{stamp}] {message_text(m)}"}) if stamp else m)
     return out
 
