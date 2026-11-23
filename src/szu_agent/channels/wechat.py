@@ -285,6 +285,20 @@ def parse_decision(text: str, pending: dict[str, Any]) -> dict[str, Any] | str |
                 decision["slots"], used = slots, True
             elif not p.get("selectedSlots"):
                 return "请回复「确认 14:00-15:00」这样的时段（半小时一格）"
+        elif a.get("tool") == "library_renew_confirm" and p.get("books"):
+            opts = [b["barcode"] for b in p["books"] if b.get("renewable")]
+            if arg is not None:
+                if re.fullmatch(r"全部|所有|都续", arg):
+                    decision["books"], used = opts, True
+                else:
+                    nums = re.split(r"[\s,，、]+", arg.strip())
+                    if not all(n.isdigit() for n in nums):
+                        return None
+                    if not all(1 <= int(n) <= len(opts) for n in nums):
+                        return f"书的序号是 1 到 {len(opts)}，请回复「确认 1,2」或「确认 全部」"
+                    decision["books"], used = [opts[int(n) - 1] for n in dict.fromkeys(nums)], True
+            elif not p.get("selected"):
+                return "请回复「确认 序号」选要续借的书（多本用逗号隔开），或「确认 全部」"
     if arg is not None and not used:
         return None  # “确认 xxx”但这个操作没有可选的东西：当成普通消息交给模型
     return decision
@@ -302,6 +316,9 @@ def confirm_text(action: dict[str, Any]) -> str:
     elif tool == "library_prebook_confirm":
         head, rows = "确认预借这本书", [("图书", p.get("book")), ("通知手机", p.get("phone")), ("通知邮箱", p.get("email"))]
         note = "馆员会把书送到取书地点。收到到书通知后请在 3 天内去取，违约三次会被暂停预借资格 30 天。"
+    elif tool == "library_renew_confirm":
+        head, rows = "确认续借", []
+        note = p.get("note") or "每本书在一个借期内只能续借一次，续借后不能撤销。"
     elif tool == "booth_reserve_confirm":
         sel = [s for s in p.get("freeSlots") or [] if s["index"] in set(p.get("selectedSlots") or [])]
         when = f"{sel[0]['start']}-{sel[-1]['end']}" if sel else p.get("time")
@@ -333,6 +350,17 @@ def confirm_text(action: dict[str, Any]) -> str:
             lines.append(f"  {i}. {o.get('name')}" + ("（默认）" if o.get("value") == p.get("pickupId") else ""))
         reply = ("回复「确认」用默认地点，或「确认 序号」换一个；回复「取消」放弃。" if p.get("pickupId")
                  else "回复「确认 序号」选取书地点；回复「取消」放弃。")
+    elif tool == "library_renew_confirm" and p.get("books"):
+        sel, n = set(p.get("selected") or []), 0
+        for b in p["books"]:
+            due = f"应还 {b.get('dueDate')}"
+            if b.get("renewable"):
+                n += 1
+                lines.append(f"  {n}. 《{b.get('title')}》{due}" + ("（已选）" if b["barcode"] in sel else ""))
+            else:
+                lines.append(f"  ×《{b.get('title')}》{due}，{b.get('reason') or '不能续借'}")
+        reply = ("回复「确认」续借已选的书，或「确认 1,2」「确认 全部」换选择；回复「取消」放弃。" if sel
+                 else "回复「确认 序号」选要续借的书（多本用逗号隔开），或「确认 全部」；回复「取消」放弃。")
     elif tool == "booth_reserve_confirm" and p.get("freeSlots"):
         limit = p.get("maxSlotsPerDay") or 4
         lines.append(f"可约时段：{'、'.join(free_ranges(p['freeSlots']))}（半小时一格，连续最多 {limit} 格）")

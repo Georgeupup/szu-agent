@@ -144,6 +144,7 @@ class MockCampus:
         self._prebooks: list[dict[str, str]] = [
             {"fid": "", "ctrlno": "3351727", "title": "想念地坛", "pickup": "粤海校区南区致理楼C栋1层信息中心服务大厅取书柜",
              "date": "2026-11-14", "status": "读者取消"}]
+        self._renewed: dict[str, tuple[str, str]] = {}  # 演示模式续借过的书：登录号 -> (原应还期, 新应还期)
         self.sports = json.loads(shift_dates(_read("sports.json"), (mock_today() - SPORTS_FIXTURE_TODAY).days))
         self.electricity = json.loads(_read("electricity.json"))
         # 和真实接口 normalize_booking 一样的结构。
@@ -285,9 +286,40 @@ class MockCampus:
         return await my_loans(self, mock_today(), include_returned=include_returned)
 
     async def loan_history_page(self, page: int) -> str:
-        # 用脱敏后的真实页面，日期整体平移到“演示的今天”：一本还剩约两个月、一本已逾期、一本已归还
-        html = _read("library-loan-history.html")
-        return shift_dates(html, (mock_today() - LOAN_FIXTURE_TODAY).days)
+        # 用脱敏后的真实页面，日期整体平移到“演示的今天”：在借三本（一本已逾期）、一本已归还
+        html = shift_dates(_read("library-loan-history.html"), (mock_today() - LOAN_FIXTURE_TODAY).days)
+        return self._apply_renewals(html, checkbox=False)
+
+    def _apply_renewals(self, html: str, *, checkbox: bool) -> str:
+        """演示模式续借过的书：应还日期改成新的，续借页上复选框换成“续满”（和真实页面续借后一致）。"""
+        def row(m: re.Match) -> str:
+            tr = m.group(0)
+            code = next((c for c in self._renewed if f">{c}<" in tr), None)
+            if code is None:
+                return tr
+            old, new = self._renewed[code]
+            tr = tr.replace(f">{old}<", f">{new}<", 1)
+            return re.sub(r'<input name="[^"]*\$cbk" type="checkbox"[^>]*/>', "续满", tr) if checkbox else tr
+        return re.sub(r"(?s)<tr>.*?</tr>", row, html)
+
+    async def library_renew(self, books: list[str] | None, *, confirm: bool) -> dict[str, Any]:
+        from .library import renew
+
+        self._require_login()
+        return await renew(self, mock_today(), books, confirm=confirm)
+
+    async def renew_page(self) -> tuple[str, str]:
+        html = shift_dates(_read("library-renew.html"), (mock_today() - LOAN_FIXTURE_TODAY).days)
+        return self._apply_renewals(html, checkbox=True), "https://www.lib.szu.edu.cn/opac/user/bookborrowed.aspx"
+
+    async def renew_submit(self, page_url: str, html: str, values: dict[str, str]) -> str:
+        from .parsers import parse_renew_page
+
+        for b in parse_renew_page(html)["books"]:
+            if b["checkbox"] in values and b["barcode"] not in self._renewed:
+                new = (date.fromisoformat(b["dueDate"]) + timedelta(days=30)).isoformat()
+                self._renewed[b["barcode"]] = (b["dueDate"], new)
+        return html
 
     async def prebook_delete(self, fid: str) -> str:
         for r in self._prebooks:

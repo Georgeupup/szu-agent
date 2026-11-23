@@ -595,6 +595,56 @@ def parse_loan_history(html: str) -> dict[str, Any] | None:
             "pages": int(_num(clean(pages.get_text())) or 1) if pages else 1, "items": items}
 
 
+def parse_renew_page(html: str) -> dict[str, Any] | None:
+    """当前借阅情况和续借（user/bookborrowed.aspx，2026-11-23 用户保存的真实页面）。
+    每本书：续借栏是复选框（能续借）或文字（如“续满”）、最迟应还期、题名／著者、卷期、图书类型、登录号、借期、是否被预约。
+    “是否被预约”列在页面模板里是条件输出的，所以按表头找列，不按位置。还有一张按图书类型的借阅规则表（可续借次数、续借天数）。
+    找不到借阅表返回 None。"""
+    soup = BeautifulSoup(html, "html.parser")
+    table = next((t for t in soup.find_all("table")
+                  if (h := t.find("thead")) and "续借" in h.get_text() and "最迟应还期" in h.get_text()), None)
+    if table is None:
+        return None
+    heads = [clean(td.get_text()) for td in table.find("thead").find_all("td")]
+    col = {name: next((i for i, h in enumerate(heads) if h.startswith(name)), None)
+           for name in ("续借", "最迟应还期", "题名", "卷期", "图书类型", "登录号", "借期", "是否被预约")}
+
+    def cell(tds: list, name: str) -> str | None:
+        i = col[name]
+        return (clean(tds[i].get_text()) or None) if i is not None and i < len(tds) else None
+
+    books = []
+    for tr in table.find("tbody").find_all("tr") if table.find("tbody") else []:
+        tds = tr.find_all("td", recursive=False)
+        if len(tds) < 6:
+            continue
+        box = tds[col["续借"]].find("input", attrs={"type": "checkbox"}) if col["续借"] is not None else None
+        a = tds[col["题名"]].find("a", href=True) if col["题名"] is not None else None
+        title, _, author = (cell(tds, "题名") or "").partition("／")
+        books.append({
+            "barcode": cell(tds, "登录号"),
+            "ctrlno": (parse_qs(urlparse(a["href"]).query).get("ctrlno") or [None])[0] if a else None,
+            "title": clean(re.sub(r"\[[^\]]*\]\s*$", "", title)) or None,
+            "author": clean(author) or None,
+            "volume": cell(tds, "卷期"), "bookType": cell(tds, "图书类型"),
+            "borrowedAt": cell(tds, "借期"), "dueDate": cell(tds, "最迟应还期"),
+            "checkbox": box.get("name") if box else None,  # 提交续借时用；只有页面给了复选框的书才能续
+            "renewCell": None if box else cell(tds, "续借"),  # 没有复选框时那一格的文字（如“续满”）
+            "reservedBy": cell(tds, "是否被预约"),  # 非空 = 已被他人预约（图书馆规则：不能续借）
+        })
+
+    rules = {}
+    rule_table = next((t for t in soup.find_all("table") if (h := t.find("thead")) and "可续借次数" in h.get_text()), None)
+    for tr in rule_table.find("tbody").find_all("tr") if rule_table and rule_table.find("tbody") else []:
+        v = [clean(td.get_text()) for td in tr.find_all("td")]
+        if len(v) >= 5:
+            rules[v[0]] = {"loanDays": _num(v[2]), "renewTimes": _num(v[3]), "renewDays": _num(v[4])}
+    return {"books": books, "rules": rules, "hasRenewButton": soup.find("input", attrs={"name": RENEW_BUTTON}) is not None}
+
+
+RENEW_BUTTON = "ctl00$cpRight$btnRenew"  # bookborrowed.aspx 的“续借”提交按钮（value=续借）
+
+
 # ------------------------------------------------------------------ 研究生成绩（研究生院 szdxwdcjapp）
 # 接口：2026-11-17 浏览器抓包；字段名参考 szu-score-helper，2026-11-17 真实账号自检（check grades）确认：
 #   POST /gsapp/sys/szdxwdcjapp/modules/wdcj/xscjcx.do，EMAP 标准分页 → datas.xscjcx.{totalSize, rows}，一行 49 个字段

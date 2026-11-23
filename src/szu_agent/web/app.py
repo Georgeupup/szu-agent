@@ -134,6 +134,7 @@ class ResumeIn(BaseModel):
     reason: str | None = Field(default=None, max_length=200)
     pickup: str | None = Field(default=None, pattern=r"^\d{1,6}$")  # 预借确认卡片上点选的取书地点
     slots: list[Annotated[int, Field(ge=0, le=47)]] | None = Field(default=None, max_length=8)  # 公共空间卡片上点选的时段格号
+    books: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9]{1,20}$")]] | None = Field(default=None, max_length=20)  # 续借卡片上勾选的登录号
 
 
 def _sse(event: dict[str, Any]) -> str:
@@ -531,7 +532,8 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
         state = await rt().graph.aget_state(_config(body.thread_id, user))
         if not state.interrupts:
             raise HTTPException(409, "这个对话没有等待确认的操作")
-        return _stream(body.thread_id, Command(resume={"approved": body.approved, "reason": body.reason, "pickup": body.pickup, "slots": body.slots}), user)
+        return _stream(body.thread_id, Command(resume={"approved": body.approved, "reason": body.reason, "pickup": body.pickup, "slots": body.slots,
+                                                     "books": body.books}), user)
 
     @app.get("/api/history/{thread_id}")
     async def history(thread_id: str, user: str = Depends(current_user)):

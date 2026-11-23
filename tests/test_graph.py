@@ -226,3 +226,15 @@ def test_apply_user_choices_ignores_invalid_or_missing_choice():
     assert apply_user_choices(call, actions, {})[0]["args"]["pickup_id"] == "3"
     no_default = [{"tool": "library_prebook_confirm", "preview": {"pickupId": None, "pickupOptions": OPTIONS}}]
     assert "pickup_id" not in apply_user_choices(call, no_default, {})[0]["args"]  # 模型填的 4 被丢掉，服务端会要求重新选
+
+
+def test_apply_user_choices_for_renew():
+    from szu_agent.agent.graph import apply_user_choices
+
+    call = [{"name": "library_renew_confirm", "args": {"confirmation_token": "t", "barcodes": ["B2"]}, "id": "x", "type": "tool_call"}]
+    books = [{"barcode": "A1", "renewable": True}, {"barcode": "B2", "renewable": False}, {"barcode": "C3", "renewable": True}]
+    actions = [{"tool": "library_renew_confirm", "preview": {"books": books, "selected": ["A1"]}}]
+    assert apply_user_choices(call, actions, {"books": ["C3", "A1"]})[0]["args"]["barcodes"] == ["A1", "C3"]
+    assert apply_user_choices(call, actions, {"books": ["B2", "X"]})[0]["args"]["barcodes"] == []  # 不能续借的、不存在的丢掉
+    assert apply_user_choices(call, actions, {"books": []})[0]["args"]["barcodes"] == []  # 全取消勾选：不退回预选
+    assert apply_user_choices(call, actions, {})[0]["args"]["barcodes"] == ["A1"]  # 没动选择：用卡片上预选的（模型填的 B2 丢掉）

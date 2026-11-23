@@ -173,6 +173,10 @@ BOOTH = {"tool": "booth_reserve_confirm", "preview": {
                    "end": f"{8 + (i + 1) // 2:02d}:{'30' if (i + 1) % 2 else '00'}"} for i in (0, 1, 2, 3, 6, 7)]}}
 PREBOOK = {"tool": "library_prebook_confirm", "preview": {
     "book": "想念地坛", "pickupId": "11", "pickupOptions": [{"value": "11", "name": "南馆"}, {"value": "22", "name": "北馆"}]}}
+RENEW = {"tool": "library_renew_confirm", "preview": {"note": "每本书只能续借一次", "selected": ["A1"], "books": [
+    {"barcode": "A1", "title": "三体", "dueDate": "2027-01-18", "renewable": True},
+    {"barcode": "B2", "title": "Deep learning", "dueDate": "2026-10-31", "renewable": False, "reason": "已逾期，不能续借"},
+    {"barcode": "C3", "title": "人生", "dueDate": "2026-12-20", "renewable": True}]}}
 SPORTS = {"tool": "sports_reserve_confirm", "preview": {"campus": "粤海校区", "venue": "羽毛球", "field": "A4",
                                                        "selected": {"label": "20:00-21:00"}}}
 
@@ -200,6 +204,15 @@ def test_parse_decision():
     assert "不全是空闲" in parse_decision("确认 9:00-11:30", booth)    # 中间 10:00-11:00 被约了
     assert "可约：08:00-10:00、11:00-12:00" in parse_decision("确认 13:00", booth)
 
+    renew = {"actions": [RENEW]}
+    assert parse_decision("确认", renew) == {"approved": True}  # 用预选的（服务端按预览补上）
+    assert parse_decision("确认 1,2", renew) == {"approved": True, "books": ["A1", "C3"]}
+    assert parse_decision("确认 2", renew) == {"approved": True, "books": ["C3"]}
+    assert parse_decision("确认 全部", renew) == {"approved": True, "books": ["A1", "C3"]}
+    assert "1 到 2" in parse_decision("确认 3", renew)
+    unselected = {"actions": [{**RENEW, "preview": {**RENEW["preview"], "selected": []}}]}
+    assert "「确认 序号」" in parse_decision("确认", unselected)
+
 
 def test_confirm_text_matches_card():
     text = confirm_text(SPORTS)
@@ -207,6 +220,9 @@ def test_confirm_text_matches_card():
     assert text.endswith("回复「确认」提交，回复「取消」放弃。")
     lib = confirm_text(PREBOOK)
     assert "1. 南馆（默认）" in lib and "2. 北馆" in lib and "「确认 序号」" in lib
+    renew = confirm_text(RENEW)
+    assert renew.startswith("【确认续借】") and "1. 《三体》应还 2027-01-18（已选）" in renew
+    assert "×《Deep learning》应还 2026-10-31，已逾期" in renew and "2. 《人生》" in renew
     booth = confirm_text(BOOTH)
     assert "可约时段：08:00-10:00、11:00-12:00（半小时一格，连续最多 4 格）" in booth
 

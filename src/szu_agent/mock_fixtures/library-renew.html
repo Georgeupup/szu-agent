@@ -1,0 +1,119 @@
+<!-- 来源：真实页面 https://www.lib.szu.edu.cn/opac/user/bookborrowed.aspx（2026-11-23 用户保存，“我的图书馆 → 当前借阅情况和续借”）。
+     已删除：页头的“欢迎您 + 姓名”、菜单、样式、__VIEWSTATE / __EVENTVALIDATION 的真实值（换成占位）；借阅规则表只留前 4 行。
+     第 1 行的结构照抄真实页面（书换成虚构的）。第 2、3 行是按官网说明构造的，真实页面还没见过：
+       第 2 行：已逾期但仍显示复选框（我们的预览不管有没有复选框，逾期都拦下）；
+       第 3 行：不能续借时“续借”栏显示“续满”、没有复选框（官网“续借、预约、预借”页的原话）。
+     续借 = 勾选复选框（name=ctl00$cpRight$borrowedRep$ctlNN$cbk，浏览器提交 "on"）+ 点提交按钮 ctl00$cpRight$btnRenew（value=续借），
+     POST 回 ./bookborrowed.aspx；页面脚本 checkall() 只检查至少勾了一本。 -->
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><title>图书馆书目检索系统</title></head><body>
+<form method="post" action="./bookborrowed.aspx" id="form1">
+<div class="aspNetHidden">
+<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="VIEWSTATE-PLACEHOLDER" />
+</div>
+<div class="aspNetHidden">
+	<input type="hidden" name="__VIEWSTATEGENERATOR" id="__VIEWSTATEGENERATOR" value="1542E886" />
+	<input type="hidden" name="__EVENTVALIDATION" id="__EVENTVALIDATION" value="EVENTVALIDATION-PLACEHOLDER" />
+</div>
+<h1 class="userpagetitle">当前借阅情况</h1>
+<div id="borrowedcontent" class="clearFix">
+
+              <table cellpadding="5" width="98%" border="1" class="tb">
+              <thead class="tbhead">
+                <tr>
+                  <td width="5%">续借</td>
+                  <td width="10%">最迟应还期</td>
+                  <td width="35%">题名／著者</td>
+                  <td width="5%">卷期</td>
+                  <td width="8%">图书类型</td>
+                  <td width="7%">登录号</td>
+                  <td width="10%">借期</td>
+
+                  <td>是否被预约</td>
+
+                 </tr>
+               </thead>
+               <tbody>
+
+        <tr>
+            <td width="5%">
+            <input name="ctl00$cpRight$borrowedRep$ctl01$cbk" type="checkbox" id="cpRight_borrowedRep_cbk_0" />
+
+
+            </td>
+            <td width="10%">2027-01-18</td>
+            <td width="35%"><a href="../bookinfo.aspx?ctrlno=1901562" target="_blank">三体 [专著]／刘慈欣著</a></td>
+            <td width="5%">1</td>
+            <td width="8%">中文图书</td>
+            <td width="7%">A0000001</td>
+            <td width="10%">2026-11-19</td>
+
+              <td style="color:Red;">
+
+              </td>
+
+         </tr>
+
+        <tr>
+            <td width="5%">
+            <input name="ctl00$cpRight$borrowedRep$ctl02$cbk" type="checkbox" id="cpRight_borrowedRep_cbk_1" />
+            </td>
+            <td width="10%">2026-10-31</td>
+            <td width="35%"><a href="../bookinfo.aspx?ctrlno=2000001" target="_blank">Deep learning [专著]／Ian Goodfellow, Yoshua Bengio, Aaron Courville</a></td>
+            <td width="5%">1</td>
+            <td width="8%">外文图书</td>
+            <td width="7%">B0000002</td>
+            <td width="10%">2026-09-01</td>
+              <td style="color:Red;">
+              </td>
+         </tr>
+
+        <tr>
+            <td width="5%">
+            续满
+            </td>
+            <td width="10%">2026-12-20</td>
+            <td width="35%"><a href="../bookinfo.aspx?ctrlno=2000002" target="_blank">平凡的世界 [专著]／路遥著</a></td>
+            <td width="5%">1</td>
+            <td width="8%">中文图书</td>
+            <td width="7%">A0000004</td>
+            <td width="10%">2026-09-21</td>
+              <td style="color:Red;">
+              </td>
+         </tr>
+
+             </tbody>
+            </table>
+        <br/>
+    <input type="submit" name="ctl00$cpRight$btnRenew" value="续借" onclick="return checkall();" id="cpRight_btnRenew" />&nbsp;&nbsp;&nbsp;&nbsp;
+    <input type="button" value="全选" onclick="selectAlls(true)" />&nbsp;&nbsp;&nbsp;&nbsp;
+    <input type="button" value="清空" onclick="selectAlls(false)" />&nbsp;&nbsp;&nbsp;&nbsp;
+</div>
+<br/>
+<div id="rulescountdiv">
+    <div id="borrowrule" style="display:none">
+        借阅规则：
+
+              <table cellpadding="2" width="80%" border="1" class="tb">
+              <thead class="tbhead">
+                <tr>
+                  <td width="28%">图书类型</td>
+                  <td width="10%">最多可借</td>
+                  <td width="10%">可借天数</td>
+                  <td width="12%">可续借次数</td>
+                  <td width="10%">续借天数</td>
+                  <td width="12%">可预约册数</td>
+                  <td width="18%">预约到书保留天数</td>
+                 </tr>
+               </thead>
+               <tbody>
+        <tr><td>中文图书</td><td>60</td><td>60</td><td>1</td><td>30</td><td>2</td><td>6</td></tr>
+        <tr><td>外文图书</td><td>8</td><td>60</td><td>1</td><td>30</td><td>2</td><td>6</td></tr>
+        <tr><td>中文期刊</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+        <tr><td>建筑分馆藏书</td><td>4</td><td>60</td><td>2</td><td>30</td><td>0</td><td>0</td></tr>
+             </tbody>
+            </table>
+        <br />
+    </div>
+</div>
+</form>
+</body></html>

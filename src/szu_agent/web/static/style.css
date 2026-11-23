@@ -472,6 +472,15 @@ main { padding: 96px 16px 140px; }
 .choice button:hover:not(:disabled) { border-color: var(--primary); }
 .choice button.on { border-color: var(--primary); background: var(--primary); color: var(--primary-ink); }
 .choice button:disabled:not(.on) { opacity: .5; }
+.book-pick { display: flex; flex-direction: column; gap: 8px; }
+.book-pick button {
+  display: flex; flex-direction: column; gap: 2px; text-align: left; font-size: 14px; padding: 10px 14px; border-radius: 14px;
+  border: 1px solid var(--line); background: var(--surface-soft, transparent); color: inherit; transition: border-color .15s, background .15s;
+}
+.book-pick .bp-sub { font-size: 12px; opacity: .75; font-variant-numeric: tabular-nums; }
+.book-pick button:hover:not(:disabled) { border-color: var(--primary); }
+.book-pick button.on { border-color: var(--primary); background: var(--primary); color: var(--primary-ink); }
+.book-pick button:disabled:not(.on) { opacity: .5; cursor: default; }
 .slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; }
 .slot-grid button {
   font-size: 13px; padding: 7px 0; border-radius: 10px; font-variant-numeric: tabular-nums;

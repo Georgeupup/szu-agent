@@ -53,6 +53,7 @@ SENSITIVE_TOOLS: dict[str, str] = {
     "sports_cancel_confirm": "sports_cancel_preview",
     "library_prebook_confirm": "library_prebook_preview",
     "library_prebook_cancel_confirm": "library_prebook_cancel_preview",
+    "library_renew_confirm": "library_renew_preview",
     "booth_reserve_confirm": "booth_reserve_preview",
     "booth_cancel_confirm": "booth_cancel_preview",
 }
@@ -102,7 +103,7 @@ def repair_tool_pairs(messages: list[AnyMessage]) -> list[AnyMessage]:
 
 
 def apply_user_choices(tool_calls: list[dict], actions: list[dict], decision: dict) -> list[dict]:
-    """确认卡片上除了“确认/再想想”，还可以让用户做选择（预借的取书地点、公共空间的时段）。
+    """确认卡片上除了“确认/再想想”，还可以让用户做选择（预借的取书地点、公共空间的时段、续借哪几本书）。
 
     选择结果由图写进工具调用的参数，不经过 LLM：模型不需要“听懂”用户点了什么，也没法改掉它。
     模型自己在 pickup_id 里填的值一律丢掉，用户没点时用预览里预选的那个（卡片上显示的就是它）。
@@ -126,6 +127,16 @@ def apply_user_choices(tool_calls: list[dict], actions: list[dict], decision: di
             args = {k: v for k, v in tc["args"].items() if k != "slots"}
             if chosen:
                 args["slots"] = chosen
+            tc = {**tc, "args": args}
+        elif tc["name"] == "library_renew_confirm":
+            # 续借哪几本：用户在卡片上勾选的登录号，只接受预览里能续借的；没勾就用预览里预先选中的
+            preview = next((a.get("preview") or {} for a in actions if a["tool"] == tc["name"]), {})
+            allowed = [b["barcode"] for b in preview.get("books") or [] if b.get("renewable")]
+            picked = decision.get("books")
+            chosen = [b for b in allowed if b in set(picked)] if picked is not None else list(preview.get("selected") or [])
+            args = {k: v for k, v in tc["args"].items() if k != "barcodes"}
+            if chosen or picked is not None:  # 用户全都取消勾选 = 空列表，不能退回预选的
+                args["barcodes"] = chosen
             tc = {**tc, "args": args}
         out.append(tc)
     return out

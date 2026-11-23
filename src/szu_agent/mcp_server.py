@@ -43,7 +43,7 @@ EVENT_KEYWORDS = ["活动", "社团", "比赛", "讲座"]
 
 @dataclass
 class PendingAction:
-    kind: Literal["reserve", "cancel", "prebook", "prebook_cancel", "booth_reserve", "booth_cancel"]
+    kind: Literal["reserve", "cancel", "prebook", "prebook_cancel", "booth_reserve", "booth_cancel", "renew"]
     params: dict[str, Any]  # 预览时锁定的参数
     expires_at: float
     user: str = LOCAL     # 谁预览的：只有同一个人能确认（多人模式）
@@ -56,7 +56,7 @@ class PendingStore:
         self._items: dict[str, PendingAction] = {}
         self._user = user_fn
 
-    def create(self, kind: Literal["reserve", "cancel", "prebook", "prebook_cancel", "booth_reserve", "booth_cancel"], params: dict[str, Any]) -> str:
+    def create(self, kind: Literal["reserve", "cancel", "prebook", "prebook_cancel", "booth_reserve", "booth_cancel", "renew"], params: dict[str, Any]) -> str:
         self._gc()
         token = secrets.token_urlsafe(8)
         self._items[token] = PendingAction(kind, params, time.monotonic() + self.TTL, self._user())
@@ -914,9 +914,42 @@ def create_server(campus: Any = None) -> FastMCP:
         """我的借阅：现在借着哪些书（书名、借书日期、最迟应还日期、还剩几天 daysLeft、是否逾期 overdue），按应还日期排序。
         用于“我借了什么书”“书什么时候要还”“有没有逾期”。日期和天数照抄结果，不要自己推算。
         complete=false 表示借书历史太长没翻完，要告诉用户可能有更早借的书没列出。
-        不能代为续借：要续借时给 renewUrl（我的图书馆 → 当前借阅情况和续借），续借规则用 campus_guide 查。
+        要续借用 library_renew_preview（会告诉你每本能不能续借）。
         这里不含“预借”申请（馆员还没送到的书），那个用 library_my_prebooks。"""
         return await call(svc.library_my_loans(include_returned))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def library_renew_preview(
+        books: Annotated[list[str] | None, Field(max_length=20, description="用户点名要续借的书：书名关键词（如“三体”）或登录号，会在卡片上预先勾选；"
+                                                                            "用户没点名（“帮我续借”“全部续借”）就不填，卡片上列出全部让用户勾选")] = None,
+    ) -> dict[str, Any]:
+        """预览续借（不会提交）：读“当前借阅情况和续借”，列出每本书能否续借（renewable）、不能的原因（已逾期、被他人预约、已续满）、
+        现在的应还日期和续借天数。成功时返回 confirmationToken，紧接着调用 library_renew_confirm——界面弹出确认卡片，
+        用户在卡片上勾选续哪几本并确认。不要在聊天里列书让用户选，也不要再问“确定吗”。
+        没有能续借的书时返回 LIBRARY_NOT_RENEWABLE，把原因告诉用户（逾期的书要尽快归还）。"""
+        res = await call(svc.library_renew(books, confirm=False))
+        if not res["ok"]:
+            return res
+        options = [b["barcode"] for b in res["data"]["books"] if b["renewable"]]
+        token = pending.create("renew", {"options": options, "selected": res["data"]["selected"]})
+        return {"ok": True, "data": {"preview": res["data"], "confirmationToken": token, "expiresInSeconds": PendingStore.TTL}}
+
+    @mcp.tool(annotations=WRITE)
+    async def library_renew_confirm(
+        confirmation_token: Annotated[str, Field(description="library_renew_preview 返回的 confirmationToken")],
+        barcodes: Annotated[list[str] | None, Field(description="不要填：用户在确认卡片上勾选后由系统自动填入")] = None,
+    ) -> dict[str, Any]:
+        """【会真实提交】续借用户在确认卡片上勾选的书。令牌只能用一次。
+        调用后执行会暂停，界面弹出确认卡片；只有用户点了“确认”才会真正续借。成功以重读页面后应还日期往后推了为准。"""
+        action = pending.pop(confirmation_token, "renew")
+        if action is None:
+            return TOKEN_INVALID
+        source = action.params["selected"] if barcodes is None else barcodes  # 空列表 = 用户一本都没勾，不退回预选
+        chosen = [b for b in dict.fromkeys(source) if b in action.params["options"]]
+        if not chosen:  # 只能是预览时能续借的书
+            return {"ok": False, "error": {"code": "LIBRARY_RENEW_NOTHING_SELECTED", "message": "没有选择要续借的书",
+                                           "agentHint": "重新调用 library_renew_preview，让用户在卡片上勾选。"}}
+        return await call(svc.library_renew(chosen, confirm=True))
 
     @mcp.tool(annotations=READ_ONLY)
     async def library_prebook_cancel_preview(

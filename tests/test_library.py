@@ -15,9 +15,9 @@ from szu_agent.campus import CampusError, SessionStore
 from szu_agent.campus.contact import ContactStore, mask_email, mask_phone
 from szu_agent.campus.http import CampusHttp
 from szu_agent.campus.mock import MockCampus
-from szu_agent.campus.library import my_loans
-from szu_agent.campus.parsers import (match_pickup, page_alerts, parse_library_book, parse_loan_history, parse_my_prebooks,
-                                      parse_prebook_form)
+from szu_agent.campus.library import my_loans, renew
+from szu_agent.campus.parsers import (RENEW_BUTTON, match_pickup, page_alerts, parse_library_book, parse_loan_history,
+                                      parse_my_prebooks, parse_prebook_form, parse_renew_page)
 from szu_agent.campus.service import RealCampus
 from szu_agent.web.app import create_app
 
@@ -30,6 +30,8 @@ HOLDINGS = (FIX / "library-book-holdings.html").read_text(encoding="utf-8")
 MYFB = (FIX / "library-myfb.html").read_text(encoding="utf-8")
 FORM = (FIX / "library-addfb.html").read_text(encoding="utf-8")
 HISTORY = (FIX / "library-loan-history.html").read_text(encoding="utf-8")
+RENEW = (FIX / "library-renew.html").read_text(encoding="utf-8")
+TODAY = __import__("datetime").date(2026, 11, 23)
 PHONE = "13800138000"
 
 
@@ -137,11 +139,11 @@ def test_parse_my_prebooks():
 
 def test_parse_loan_history():
     d = parse_loan_history(HISTORY)
-    assert (d["page"], d["pages"]) == (1, 1) and len(d["items"]) == 3
+    assert (d["page"], d["pages"]) == (1, 1) and len(d["items"]) == 4
     assert d["items"][0] == {"ctrlno": "1901562", "title": "三体", "author": "刘慈欣著", "bookType": "中文图书",
                              "borrowedAt": "2026-11-19", "returnedAt": None, "dueDate": "2027-01-18"}
-    assert d["items"][1]["title"] == "Deep learning" and d["items"][1]["author"].startswith("Ian Goodfellow")
-    assert d["items"][2]["returnedAt"] == "2026-10-30"
+    assert d["items"][2]["title"] == "Deep learning" and d["items"][2]["author"].startswith("Ian Goodfellow")
+    assert d["items"][3]["returnedAt"] == "2026-10-30"
     # 没有借书表格（停在登录页等）→ None，不能当成“没借书”
     assert parse_loan_history("<html><form action='login.aspx'></form></html>") is None
 
@@ -159,15 +161,17 @@ def loan_server(pages: dict[int, str]):
 
 async def test_my_loans_reads_all_pages_and_sorts_by_due_date(tmp_path):
     two = HISTORY.replace('gplbl2">1<', 'gplbl2">2<')
-    page2 = two.replace('dplbl2">1<', 'dplbl2">2<').replace("2026-11-19", "2026-11-01").replace("2027-01-18", "2026-11-25")
+    page2 = (two.replace('dplbl2">1<', 'dplbl2">2<').replace("2026-11-19", "2026-11-01").replace("2027-01-18", "2026-11-25")
+             .replace(">平凡的世界 ", ">人生 "))
     transport, seen = loan_server({1: two, 2: page2})
     svc = RealCampus(CampusHttp(SessionStore(tmp_path / "s.json"), transport=transport))
     res = await my_loans(svc, __import__("datetime").date(2026, 11, 23))
     assert seen == [{}, {"page": "2"}]  # 第 1 页不带参数，和网页一致；翻页是 ?page=2
     assert [(r["title"], r["dueDate"], r["daysLeft"], r["overdue"]) for r in res["current"]] == [
         ("Deep learning", "2026-10-31", -23, True), ("Deep learning", "2026-10-31", -23, True),
-        ("三体", "2026-11-25", 2, False), ("三体", "2027-01-18", 56, False)]
-    assert res["counts"] == {"current": 4, "overdue": 2, "dueWithin7Days": 1}
+        ("三体", "2026-11-25", 2, False), ("平凡的世界", "2026-12-20", 27, False), ("人生", "2026-12-20", 27, False),
+        ("三体", "2027-01-18", 56, False)]
+    assert res["counts"] == {"current": 6, "overdue": 2, "dueWithin7Days": 1}
     assert res["complete"] is True and "returned" not in res
     assert res["renewUrl"].endswith("/opac/user/bookborrowed.aspx")
 
@@ -192,11 +196,130 @@ async def test_my_loans_without_table_is_an_error_not_empty(tmp_path):
 async def test_my_loans_tool(logged_in):
     async with mcp_client(logged_in) as call:
         res = await call("library_my_loans")
-        assert res["ok"] and res["data"]["counts"] == {"current": 2, "overdue": 1, "dueWithin7Days": 0}
-        assert [r["title"] for r in res["data"]["current"]] == ["Deep learning", "三体"]  # 先到期的在前
+        assert res["ok"] and res["data"]["counts"] == {"current": 3, "overdue": 1, "dueWithin7Days": 0}
+        assert [r["title"] for r in res["data"]["current"]] == ["Deep learning", "平凡的世界", "三体"]  # 先到期的在前
         assert "returned" not in res["data"]
         full = await call("library_my_loans", include_returned=True)
         assert [r["title"] for r in full["data"]["returned"]] == ["想念地坛"]
+
+
+# ------------------------------ 续借（当前借阅情况和续借） ------------------------------ #
+
+def test_parse_renew_page():
+    d = parse_renew_page(RENEW)
+    one, overdue, full = d["books"]
+    assert one == {"barcode": "A0000001", "ctrlno": "1901562", "title": "三体", "author": "刘慈欣著", "volume": "1",
+                   "bookType": "中文图书", "borrowedAt": "2026-11-19", "dueDate": "2027-01-18",
+                   "checkbox": "ctl00$cpRight$borrowedRep$ctl01$cbk", "renewCell": None, "reservedBy": None}
+    assert overdue["checkbox"].endswith("$ctl02$cbk") and full["checkbox"] is None and full["renewCell"] == "续满"
+    assert d["rules"]["中文图书"] == {"loanDays": 60, "renewTimes": 1, "renewDays": 30} and d["hasRenewButton"]
+    assert parse_renew_page("<html><body>请登录</body></html>") is None
+
+
+def renew_server(html: str = RENEW, *, accept: bool = True, reply: str = "<html></html>"):
+    """模拟 bookborrowed.aspx：GET 返回当前页面；POST 时 accept=True 就把勾选的书应还日期顺延 30 天、复选框换成“续满”。"""
+    import re as _re
+    from datetime import date, timedelta
+    state, seen = {"html": html}, {"posts": []}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path.endswith("/opac/user/bookborrowed.aspx")
+        if req.method == "POST":
+            form = {k: v[0] for k, v in parse_qs(req.content.decode(), keep_blank_values=True).items()}
+            seen["posts"].append(form)
+            if accept:
+                for b in parse_renew_page(state["html"])["books"]:
+                    if form.get(b["checkbox"] or "-") == "on":
+                        new = (date.fromisoformat(b["dueDate"]) + timedelta(days=30)).isoformat()
+                        row = _re.search(r"(?s)<tr>(?:(?!</tr>).)*" + _re.escape(b["barcode"]) + r".*?</tr>", state["html"])[0]
+                        fixed = _re.sub(r'<input name="[^"]*\$cbk"[^>]*/>', "续满", row).replace(b["dueDate"], new, 1)
+                        state["html"] = state["html"].replace(row, fixed)
+            return httpx.Response(200, text=reply, headers={"Content-Type": "text/html; charset=utf-8"})
+        return httpx.Response(200, text=state["html"], headers={"Content-Type": "text/html; charset=utf-8"})
+
+    return httpx.MockTransport(handler), seen
+
+
+def renew_svc(tmp_path, **kw):
+    transport, seen = renew_server(**kw)
+    return RealCampus(CampusHttp(SessionStore(tmp_path / "s.json"), transport=transport)), seen
+
+
+async def test_renew_preview_explains_each_book(tmp_path):
+    svc, seen = renew_svc(tmp_path)
+    res = await renew(svc, TODAY, None, confirm=False)
+    books = {b["barcode"]: b for b in res["books"]}
+    assert books["A0000001"]["renewable"] and books["A0000001"]["renewDays"] == 30 and books["A0000001"]["daysLeft"] == 56
+    assert not books["B0000002"]["renewable"] and "已逾期" in books["B0000002"]["reason"]  # 有复选框也拦：逾期不能续借
+    assert not books["A0000004"]["renewable"] and "续满" in books["A0000004"]["reason"]
+    assert res["selected"] == ["A0000001"]  # 只有一本能续借：预先选中
+    assert seen["posts"] == []  # 预览不提交
+
+    named = await renew(svc, TODAY, ["三体"], confirm=False)
+    assert named["selected"] == ["A0000001"]
+    with pytest.raises(CampusError) as exc:  # 点名的书不能续借：直接说原因
+        await renew(svc, TODAY, ["平凡"], confirm=False)
+    assert exc.value.code == "LIBRARY_NOT_RENEWABLE" and "续满" in exc.value.message
+    with pytest.raises(CampusError) as exc:
+        await renew(svc, TODAY, ["红楼梦"], confirm=False)
+    assert exc.value.code == "NOT_FOUND"
+
+
+async def test_renew_preview_reserved_book_is_not_renewable(tmp_path):
+    reserved = RENEW.replace('<td style="color:Red;">\n\n              </td>', '<td style="color:Red;">是</td>', 1)
+    assert reserved != RENEW
+    svc, _ = renew_svc(tmp_path, html=reserved)
+    with pytest.raises(CampusError) as exc:  # 唯一能续的那本被预约了：没有可续借的书
+        await renew(svc, TODAY, None, confirm=False)
+    assert exc.value.code == "LIBRARY_NOT_RENEWABLE" and "已被其他读者预约" in exc.value.message
+
+
+async def test_renew_submits_like_the_browser_and_verifies_due_date(tmp_path):
+    svc, seen = renew_svc(tmp_path)
+    res = await renew(svc, TODAY, ["A0000001"], confirm=True)
+    assert res["renewed"] == [{"barcode": "A0000001", "title": "三体", "oldDueDate": "2027-01-18", "newDueDate": "2027-02-17"}]
+    (form,) = seen["posts"]
+    # 和浏览器一致：隐藏字段原样带上，只有勾选的复选框是 "on"，再加被点击的“续借”按钮
+    assert form["__VIEWSTATE"] == "VIEWSTATE-PLACEHOLDER" and form["__EVENTVALIDATION"] == "EVENTVALIDATION-PLACEHOLDER"
+    assert form["ctl00$cpRight$borrowedRep$ctl01$cbk"] == "on" and "ctl00$cpRight$borrowedRep$ctl02$cbk" not in form
+    assert form[RENEW_BUTTON] == "续借"
+
+
+async def test_renew_without_due_date_change_is_not_reported_as_success(tmp_path):
+    svc, _ = renew_svc(tmp_path, accept=False, reply="<script>alert('续借失败：超过续借次数');</script>")
+    with pytest.raises(CampusError) as exc:
+        await renew(svc, TODAY, ["A0000001"], confirm=True)
+    assert exc.value.code == "LIBRARY_RENEW_UNCONFIRMED" and "续借失败：超过续借次数" in exc.value.message
+
+
+async def test_renew_confirm_rechecks_rules_before_submitting(tmp_path):
+    svc, seen = renew_svc(tmp_path)
+    for codes, code in ((["B0000002"], "LIBRARY_NOT_RENEWABLE"), (["A0000004"], "LIBRARY_NOT_RENEWABLE"),
+                        (["Z9"], "NOT_FOUND"), ([], "LIBRARY_RENEW_NOTHING_SELECTED")):
+        with pytest.raises(CampusError) as exc:
+            await renew(svc, TODAY, codes, confirm=True)
+        assert exc.value.code == code
+    assert seen["posts"] == []
+
+
+async def test_renew_tools_token_flow(logged_in):
+    async with mcp_client(logged_in) as call:
+        pre = await call("library_renew_preview")
+        token, preview = pre["data"]["confirmationToken"], pre["data"]["preview"]
+        assert [b["barcode"] for b in preview["books"] if b["renewable"]] == ["A0000001"] and preview["selected"] == ["A0000001"]
+        # 卡片上一本都没勾：不退回预选，什么都不续
+        assert (await call("library_renew_confirm", confirmation_token=token, barcodes=[]))["error"]["code"] == "LIBRARY_RENEW_NOTHING_SELECTED"
+        token = (await call("library_renew_preview"))["data"]["confirmationToken"]
+        # 不在预览可选范围里的（逾期那本）被丢掉
+        assert (await call("library_renew_confirm", confirmation_token=token, barcodes=["B0000002"]))["error"]["code"] == "LIBRARY_RENEW_NOTHING_SELECTED"
+        token = (await call("library_renew_preview"))["data"]["confirmationToken"]
+        done = await call("library_renew_confirm", confirmation_token=token, barcodes=["A0000001"])
+        assert done["ok"] and done["data"]["renewed"][0]["title"] == "三体"
+        assert (await call("library_renew_confirm", confirmation_token=token))["error"]["code"] == "TOKEN_INVALID"  # 令牌只能用一次
+        # 演示模式里续借后“我的借阅”也跟着变；再预览时这本已经续满
+        loans = await call("library_my_loans")
+        assert next(r for r in loans["data"]["current"] if r["title"] == "三体")["dueDate"] == done["data"]["renewed"][0]["newDueDate"]
+        assert (await call("library_renew_preview"))["error"]["code"] == "LIBRARY_NOT_RENEWABLE"
 
 
 async def test_prebook_preview_then_submit(tmp_path):
@@ -348,7 +471,7 @@ async def test_book_detail_tool(logged_in):
 
 
 def test_mock_and_real_have_same_library_methods():
-    for name in ("library_book", "library_prebook", "library_my_prebooks", "library_prebook_cancel", "library_my_loans", "loan_history_page",
+    for name in ("library_book", "library_prebook", "library_my_prebooks", "library_prebook_cancel", "library_my_loans", "loan_history_page", "library_renew", "renew_page", "renew_submit",
                  "prebook_form", "prebook_check", "prebook_submit", "prebook_list_page", "prebook_delete"):
         assert hasattr(MockCampus, name) and hasattr(RealCampus, name)
 
@@ -376,6 +499,6 @@ async def test_selfcheck_is_read_only_and_hides_personal_fields(monkeypatch, hom
     text = "\n".join(lines)
     assert "3 册（在架 2）" in text and "返回 '0'：可以预借" in text and "2 条记录" in text and "可取消 1" in text and "Button1" in text and "6:粤海校区南区" in text
     assert "student@" not in text and seen["posts"] == []
-    assert "[bookborrowedhistory.aspx] 第 1/1 页，本页 3 条，未还 2，应还日期格式正确 True，书目编号齐全 True" in text
+    assert "[bookborrowedhistory.aspx] 第 1/1 页，本页 4 条，未还 3，应还日期格式正确 True，书目编号齐全 True" in text
     loans = next(x for x in lines if x.startswith("[bookborrowedhistory.aspx]"))
     assert not any(t in loans for t in ("三体", "Deep", "想念地坛", "A0000001"))  # 借了哪些书不输出

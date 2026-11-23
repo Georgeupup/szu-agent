@@ -30,7 +30,8 @@ from typing import Any, Protocol
 
 from .contact import ContactStore, mask_email, mask_phone
 from .errors import CampusError
-from .parsers import PREBOOK_CHECK, match_pickup, page_alerts, parse_loan_history, parse_my_prebooks, parse_prebook_form
+from .parsers import (PREBOOK_CHECK, match_pickup, page_alerts, parse_loan_history, parse_my_prebooks, parse_prebook_form,
+                      parse_renew_page)
 
 EMAIL_RE = re.compile(r"^[\w.\-]+@([\w\-]+\.)+[A-Za-z]{2,4}$")  # 和页面 checkuemail() 一致
 PREBOOK_RULES = [
@@ -146,7 +147,7 @@ async def cancel_prebook(backend: PrebookBackend, fid: str, *, confirm: bool) ->
 # ------------------------------------------------------------------ 我的借阅（只读）
 # 页面：我的图书馆 → 我的借书历史（user/bookborrowedhistory.aspx?page=，2026-11-23 用户保存的真实页面）。
 # 还期为空的就是正借着的书，所以“我借了什么、哪天到期”不需要另一个页面。
-# “当前借阅情况和续借”（bookborrowed.aspx）还没有真实页面，续借没接：续借次数、能否续借这里都不知道，不要编。
+# 能否续借、续借次数看“当前借阅情况和续借”（bookborrowed.aspx），见下面的 renew()。
 # 历史按什么顺序排还没核实（真实页面只有一条），所以翻到最后一页或 LOAN_MAX_PAGES 为止，没翻完就如实说。
 LOANS_URL = "https://www.lib.szu.edu.cn/opac/user/bookborrowed.aspx"  # 我的图书馆 → 当前借阅情况和续借（给用户续借用）
 LOAN_HISTORY_URL = "https://www.lib.szu.edu.cn/opac/user/bookborrowedhistory.aspx"
@@ -192,3 +193,100 @@ async def my_loans(backend: LoanBackend, today: date, *, include_returned: bool 
         out["returned"] = returned[:RETURNED_LIMIT]
         out["counts"]["returnedListed"] = len(out["returned"])
     return out
+
+
+# ------------------------------------------------------------------ 续借（写操作：预览 → 卡片确认 → 提交 → 重读核实）
+# 页面：我的图书馆 → 当前借阅情况和续借（user/bookborrowed.aspx，2026-11-23 用户保存的真实页面）。
+# ASP.NET 表单：勾选每本书的复选框（name=ctl00$cpRight$borrowedRep$ctlNN$cbk，浏览器提交 "on"），
+# 点“续借”（ctl00$cpRight$btnRenew）POST 回本页。提交后页面怎么提示还没见过，所以成功与否看重读后的应还日期是否往后推了，
+# 不看提示文字（和预借“以我的预借里多一条记录为准”同一个思路）。
+# 图书馆规则（官网“续借、预约、预借”页）：逾期未还的书、已被他人预约的书不能续借；单册一个借还周期只能续借一次。
+RENEW_NOTE = "每本书在一个借期内只能续借一次，最迟应还期顺延（中文、外文图书 30 天，以借阅规则表为准）；续借后不能撤销。"
+
+
+class RenewBackend(Protocol):
+    async def renew_page(self) -> tuple[str, str]: ...                                    # (bookborrowed.aspx 的 HTML, 页面 URL)
+    async def renew_submit(self, page_url: str, html: str, values: dict[str, str]) -> str: ...
+
+
+def _renew_view(b: dict[str, Any], rules: dict[str, Any], today: date) -> dict[str, Any]:
+    reason = None
+    if b["dueDate"] and b["dueDate"] < today.isoformat():
+        reason = "已逾期，不能续借，请尽快归还（逾期每册每天 0.1 元）"
+    elif b["reservedBy"]:
+        reason = "已被其他读者预约，不能续借"
+    elif not b["checkbox"]:
+        reason = f"图书馆页面显示“{b['renewCell']}”" if b["renewCell"] else "图书馆页面上这本书没有续借选项"
+    try:
+        left = (date.fromisoformat(b["dueDate"]) - today).days
+    except (TypeError, ValueError):
+        left = None
+    return {"barcode": b["barcode"], "title": b["title"], "author": b["author"], "bookType": b["bookType"],
+            "borrowedAt": b["borrowedAt"], "dueDate": b["dueDate"], "daysLeft": left,
+            "renewable": reason is None, "reason": reason, "renewDays": (rules.get(b["bookType"] or "") or {}).get("renewDays")}
+
+
+def _match_books(books: list[dict[str, Any]], wanted: list[str]) -> list[dict[str, Any]]:
+    """wanted 里每一项是登录号，或书名里的关键词（“续借三体”）。对不上任何一本就报错，不猜。"""
+    out: list[dict[str, Any]] = []
+    for w in wanted:
+        w = (w or "").strip()
+        hits = [b for b in books if b["barcode"] == w] or [b for b in books if w and w.lower() in (b["title"] or "").lower()]
+        if not hits:
+            raise CampusError("NOT_FOUND", f"当前借阅里没有“{w}”", url=LOANS_URL)
+        out += [h for h in hits if h not in out]
+    return out
+
+
+async def renew(backend: RenewBackend, today: date, books: list[str] | None, *, confirm: bool) -> dict[str, Any]:
+    """confirm=False：列出当前借阅和每本能否续借（不能的写明原因），books 里点名的、能续借的预先选中。
+    confirm=True：books 必须是登录号（由图从确认卡片的勾选写入），提交续借后重读页面核实。"""
+    html, url = await backend.renew_page()
+    page = parse_renew_page(html)
+    if page is None:
+        raise CampusError("PAGE_CHANGED", "没有读到“当前借阅情况”表格（可能图书馆登录跳转没有完成）", url=LOANS_URL)
+    views = [_renew_view(b, page["rules"], today) for b in page["books"]]
+    if not views:
+        raise CampusError("NOT_FOUND", "你现在没有借着的书", url=LOANS_URL)
+    renewable = [v for v in views if v["renewable"]]
+
+    if not confirm:
+        named = _match_books(views, books) if books else []
+        if named and not any(v["renewable"] for v in named):
+            raise CampusError("LIBRARY_NOT_RENEWABLE", "；".join(f"《{v['title']}》{v['reason']}" for v in named), url=LOANS_URL)
+        if not renewable:
+            raise CampusError("LIBRARY_NOT_RENEWABLE", "现在没有可以续借的书：" +
+                              "；".join(f"《{v['title']}》{v['reason']}" for v in views), url=LOANS_URL)
+        selected = [v["barcode"] for v in named if v["renewable"]] or ([renewable[0]["barcode"]] if len(renewable) == 1 else [])
+        return {"books": views, "selected": selected, "note": RENEW_NOTE, "renewUrl": LOANS_URL}
+
+    wanted = list(dict.fromkeys(books or []))
+    if not wanted:
+        raise CampusError("LIBRARY_RENEW_NOTHING_SELECTED", "没有选择要续借的书")
+    by_code = {b["barcode"]: b for b in page["books"]}
+    view_by_code = {v["barcode"]: v for v in views}
+    for code in wanted:
+        if code not in by_code:
+            raise CampusError("NOT_FOUND", f"当前借阅里没有登录号 {code}（可能已经归还），请重新预览", url=LOANS_URL)
+        if not view_by_code[code]["renewable"]:
+            raise CampusError("LIBRARY_NOT_RENEWABLE", f"《{by_code[code]['title']}》{view_by_code[code]['reason']}", url=LOANS_URL)
+    if not page["hasRenewButton"]:
+        raise CampusError("PAGE_CHANGED", "页面上没有“续借”按钮", url=LOANS_URL)
+
+    text = await backend.renew_submit(url, html, {by_code[c]["checkbox"]: "on" for c in wanted})
+    alerts = page_alerts(text)
+    after = parse_renew_page((await backend.renew_page())[0])
+    after_by_code = {b["barcode"]: b for b in (after or {}).get("books", [])}
+    done, failed = [], []
+    for c in wanted:
+        old, new = by_code[c], after_by_code.get(c)
+        if new and new["dueDate"] and old["dueDate"] and new["dueDate"] > old["dueDate"]:
+            done.append({"barcode": c, "title": old["title"], "oldDueDate": old["dueDate"], "newDueDate": new["dueDate"]})
+        else:
+            failed.append(old["title"])
+    if failed:
+        said = f"（图书馆提示：{'；'.join(alerts)}）" if alerts else ""
+        ok = f"已续借成功：{'、'.join('《' + d['title'] + '》' for d in done)}；" if done else ""
+        raise CampusError("LIBRARY_RENEW_UNCONFIRMED",
+                          f"{ok}{'、'.join('《' + t + '》' for t in failed)} 的应还日期没有变化，续借可能没有成功{said}", url=LOANS_URL)
+    return {"renewed": done, "alerts": alerts}

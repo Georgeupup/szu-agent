@@ -245,6 +245,26 @@ class RealCampus:
                                            params={"page": str(page)} if page > 1 else None)
         return html
 
+    async def library_renew(self, books: list[str] | None, *, confirm: bool) -> dict[str, Any]:
+        """续借。confirm=False 只预览（列出每本能否续借），流程见 library.renew。"""
+        from .booth import beijing_now
+        from .library import renew
+
+        return await renew(self, beijing_now().date(), books, confirm=confirm)
+
+    async def renew_page(self) -> tuple[str, str]:
+        html, resp = await self.http.get_html(f"{OPAC_URL}user/bookborrowed.aspx")
+        if urlparse(str(resp.url)).path.lower().endswith("/login.aspx"):
+            raise CampusError("PAGE_CHANGED", "图书馆登录跳转没有完成")
+        return html, str(resp.url)
+
+    async def renew_submit(self, page_url: str, html: str, values: dict[str, str]) -> str:
+        from .parsers import RENEW_BUTTON
+
+        # 和浏览器一样：勾选的复选框提交 "on"，再带上被点击的“续借”按钮（ASP.NET 靠它判断触发哪个事件）
+        text, _ = await self.http.submit_form(page_url, html, contains=RENEW_BUTTON, values=values, submit=RENEW_BUTTON)
+        return text
+
     # 以下是 library.PrebookBackend：只负责收发，不含业务判断
     async def prebook_form(self, ctrlno: str) -> tuple[str, str]:
         html, resp = await self.http.get_html(f"{OPAC_URL}admin_findbook/addfb.aspx", params={"ctrlno": ctrlno})
