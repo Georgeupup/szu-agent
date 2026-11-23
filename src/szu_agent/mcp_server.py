@@ -651,8 +651,10 @@ def create_server(campus: Any = None) -> FastMCP:
     ) -> dict[str, Any]:
         """查校园资料库：学校系统查不到的静态信息——学生活动场地（会议室、研讨室、活动室、舞蹈室、报告厅、
         户外摆摊/传单场地）在哪、几点开、能坐多少人、能做什么、怎么申请；网络面试间（静音舱）、心灵小屋、
-        事务中心「办事百宝」里各项服务的入口。
-        用于“丽湖哪里能开 30 人的会”“有带绿幕的拍摄场地吗”“静音舱在哪约”“摆摊发传单要去哪申请”。
+        事务中心「办事百宝」里各项服务的入口；图书馆的开放时间、借阅权限（借几本、借多久）、续借、预约、还书、
+        逾期赔偿、读者证、存包柜、电子资源、学院资料室、联系电话等规则。条目的 url 是官网原文页。
+        用于“丽湖哪里能开 30 人的会”“有带绿幕的拍摄场地吗”“静音舱在哪约”“摆摊发传单要去哪申请”
+        “本科生能借几本书、借多久”“书逾期了怎么办”“南馆几点关门”。
         不是实时数据：查不到空闲情况。体育场馆用 sports_* 工具，不用这个。"""
         from .knowledge import default_kb
 
@@ -663,7 +665,7 @@ def create_server(campus: Any = None) -> FastMCP:
                                          "还是没有就如实告诉用户不知道，不要凭印象回答。"}}
         entries, used = [], {}
         for e, _ in hits:
-            item = _pick(e.data, "name", "campus", "kind", "location", "hours", "capacity", "rules", "note", "booking")
+            item = _pick(e.data, "name", "campus", "kind", "location", "hours", "capacity", "rules", "note", "booking", "url")
             item["source"] = e.source
             if kb.is_stale(e):
                 item["stale"] = True

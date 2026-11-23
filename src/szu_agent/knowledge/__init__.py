@@ -24,6 +24,7 @@ import yaml
 DATA_DIR = Path(__file__).parent / "data"
 STALE_AFTER_DAYS = 180  # 超过一个学期没核实的条目，回答时提醒“可能已更新”
 CAMPUSES = ("粤海", "丽湖", "罗湖")
+CAMPUS_BOOST = 1.2  # 见 search()；调这个数要看 knowledge_eval.yaml 命中率
 
 # 查询里的“功能词”：几乎每条都沾边，留着只会把不相关的条目拉进来（“游泳馆开放时间”命中一堆写了“开放时间”的条目）
 _STOP_PHRASES = ("开放时间", "在哪里", "在哪儿", "在哪", "哪里", "哪儿", "怎么", "如何", "能不能", "有没有", "可以",
@@ -128,7 +129,8 @@ class KnowledgeBase:
         q = list(dict.fromkeys(tokenize(query)))
         if not q:
             return [(e, 0.0) for e in pool[:limit]]
-        scored = [(e, self._bm25(q, e)) for e in pool]
+        # 指定了校区时，该校区专属的条目略高于“全校”通用条目（“丽湖 图书馆开放时间”应先给丽湖馆，而不是全校的参观须知）
+        scored = [(e, self._bm25(q, e) * (CAMPUS_BOOST if campus and e.campus == campus else 1.0)) for e in pool]
         scored = [x for x in scored if x[1] > 0]
         scored.sort(key=lambda x: -x[1])
         return scored[:limit]

@@ -91,6 +91,11 @@ async def test_campus_guide_tool(home):
         heart = await client("campus_guide", query="心灵小屋")
         assert "不要猜" in heart["data"]["entries"][0]["note"]  # 没录入规则的条目带着“不要猜”的提示
 
+        # 图书馆条目带官网原文页（url），数字照原文
+        renew = (await client("campus_guide", query="续借"))["data"]["entries"][0]
+        assert renew["name"] == "图书续借" and "30天" in renew["rules"]
+        assert renew["url"].startswith("https://www.lib.szu.edu.cn/")
+
         none = await client("campus_guide", query="健身房")
         assert none["data"]["entries"] == [] and "不知道" in none["data"]["hint"]
 

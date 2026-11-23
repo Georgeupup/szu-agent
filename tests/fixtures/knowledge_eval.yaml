@@ -41,3 +41,35 @@
 - {query: 共享会议室, expect: [swzx-meeting-room]}
 - {query: 健身房, expect: []}
 - {query: 游泳馆开放时间, expect: []}
+# 图书馆（library.yaml，2026-11-23 从官网转录）
+- {query: 借阅期限, expect: [lib-loan-rules]}
+- {query: 本科生 借几本书, expect: [lib-loan-rules]}
+- {query: 研究生 借书 多久, expect: [lib-loan-rules]}
+- {query: 续借, expect: [lib-renew]}
+- {query: 还书, expect: [lib-return]}
+- {query: 还书箱, expect: [lib-return]}
+- {query: 逾期 罚款, expect: [lib-overdue]}
+- {query: 书丢了 赔偿, expect: [lib-overdue]}
+- {query: 预借, expect: [lib-prebook]}
+- {query: 书被借光了, expect: [lib-hold]}
+- {query: 图书馆 开放时间, campus: 丽湖, expect: [lib-hours, lib-lihu]}
+- {query: 图书馆 几点关门, expect: [lib-hours]}
+- {query: 南馆, expect: [lib-yuehai-south]}
+- {query: 汇典楼, expect: [lib-yuehai-north]}
+- {query: 外文书 几楼, expect: [lib-collection-layout, lib-yuehai-south]}
+- {query: 存包柜, expect: [lib-lockers]}
+- {query: 读者证 挂失, expect: [lib-card]}
+- {query: 校友 进图书馆, expect: [lib-entry-rules]}
+- {query: 校外 访问 数据库, expect: [lib-e-resources]}
+- {query: 知网, expect: [lib-e-resources]}
+- {query: 打印, expect: [lib-copy-scan]}
+- {query: 收录引用证明, expect: [lib-citation-cert]}
+- {query: 文献传递, expect: [lib-document-delivery]}
+- {query: 学院资料室, campus: 丽湖, expect: [lib-college-economics]}
+- {query: 图书馆 电话, expect: [lib-contacts]}
+- {query: 失物招领, expect: [lib-lost-found]}
+- {query: 捐书, expect: [lib-donate]}
+- {query: 勤工助学, expect: [lib-work-study]}
+- {query: 怎么还书, expect: [lib-return]}
+- {query: 书过期了怎么办, expect: [lib-overdue]}
+- {query: 自习室, campus: 丽湖, expect: [lib-lihu, lh-shanzhashu-201, lh-shanzhashu-202, lh-shanzhashu-207]}
