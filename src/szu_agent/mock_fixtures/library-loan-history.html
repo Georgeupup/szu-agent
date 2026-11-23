@@ -1,0 +1,72 @@
+<!-- 来源：真实页面 https://www.lib.szu.edu.cn/opac/user/bookborrowedhistory.aspx（2026-11-23 用户保存，“我的图书馆 → 我的借书历史”）。
+     只保留分页和借书表格；页头的“欢迎您 + 姓名”、__VIEWSTATE、脚本、样式已删除，借书记录换成虚构的书和登录号。
+     列：借期 / 还期 / 最迟应还期 / 题名／著者 / 图书类型 / 登录号。还期为空 = 还没还（正借着）。
+     真实页面里那条未还记录：借期 2026-11-19、最迟应还期 2027-01-18（60 天，和借阅权限页一致）。
+     翻页：gotopage(p) → bookborrowedhistory.aspx?page=p（GET）。 -->
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><title>图书馆书目检索系统</title></head><body>
+<form method="post" action="./bookborrowedhistory.aspx" id="form1">
+<h1 class="userpagetitle">我的借书历史&nbsp;&nbsp;
+    &nbsp;&nbsp;
+</h1>
+<div style="width:700px;">
+<div class="pd">第<span class="rf"><span id="cpRight_Pagination1_dplbl2">1</span></span>/<span id="cpRight_Pagination1_gplbl2">1</span>页&nbsp;
+                上一页&nbsp;
+                    下一页
+                &nbsp;转到第<select name="ctl00$cpRight$Pagination1$gotoddl2" id="cpRight_Pagination1_gotoddl2" onchange="gotopage(this[this.selectedIndex].value)">
+	<option selected="selected" value="1">1</option>
+
+</select>页</div>
+
+              <table cellpadding="5" width="98%" border="1" class="tb">
+              <thead class="tbhead">
+                <tr>
+                  <td width="10%">借期</td>
+                  <td width="10%">还期</td>
+                  <td width="10%">最迟应还期</td>
+                  <td width="35%">题名／著者</td>
+                  <td width="8%">图书类型</td>
+                  <td width="7%">登录号</td>
+                 </tr>
+               </thead>
+               <tbody>
+
+        <tr>
+            <td>2026-11-19</td>
+            <td></td>
+            <td>2027-01-18</td>
+            <td><a href="../bookinfo.aspx?ctrlno=1901562" target="_blank">三体 [专著]／刘慈欣著</a></td>
+            <td>中文图书</td>
+            <td>A0000001</td>
+         </tr>
+
+        <tr>
+            <td>2026-09-01</td>
+            <td></td>
+            <td>2026-10-31</td>
+            <td><a href="../bookinfo.aspx?ctrlno=2000001" target="_blank">Deep learning [专著]／Ian Goodfellow, Yoshua Bengio, Aaron Courville</a></td>
+            <td>外文图书</td>
+            <td>B0000002</td>
+         </tr>
+
+        <tr>
+            <td>2026-10-08</td>
+            <td>2026-10-30</td>
+            <td>2026-12-07</td>
+            <td><a href="../bookinfo.aspx?ctrlno=3351727" target="_blank">想念地坛 [专著]／史铁生著</a></td>
+            <td>中文图书</td>
+            <td>A0000003</td>
+         </tr>
+
+             </tbody>
+            </table>
+
+<div class="pd">第<span class="rf"><span id="cpRight_Pagination2_dplbl2">1</span></span>/<span id="cpRight_Pagination2_gplbl2">1</span>页&nbsp;
+                上一页&nbsp;
+                    下一页
+                &nbsp;转到第<select name="ctl00$cpRight$Pagination2$gotoddl2" id="cpRight_Pagination2_gotoddl2" onchange="gotopage(this[this.selectedIndex].value)">
+	<option selected="selected" value="1">1</option>
+
+</select>页</div>
+</div>
+</form>
+</body></html>

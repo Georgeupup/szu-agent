@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .campus import CampusError, SessionStore
@@ -122,6 +123,18 @@ async def check_library(ctrlno: str = "3351727", out=print) -> None:
         items = mine["items"]
         out(f"[myfb.aspx] 第 {mine['page']}/{mine['pages']} 页，{len(items)} 条记录，可取消 {sum(r['cancellable'] for r in items)}，"
             f"状态 {sorted({r['status'] for r in items if r['status']})}，书目编号齐全 {all(r['ctrlno'] for r in items)}")
+
+        from .campus.parsers import parse_loan_history
+
+        hist = parse_loan_history(await svc.loan_history_page(1))
+        if hist is None:
+            out("[bookborrowedhistory.aspx] ✗ 没找到借书历史表格（登录跳转没走完，或页面改版）")
+        else:
+            rows = hist["items"]
+            due_ok = all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", r["dueDate"] or "") for r in rows)
+            out(f"[bookborrowedhistory.aspx] 第 {hist['page']}/{hist['pages']} 页，本页 {len(rows)} 条，未还 {sum(not r['returnedAt'] for r in rows)}，"
+                f"应还日期格式正确 {due_ok}，书目编号齐全 {all(r['ctrlno'] for r in rows)}，"
+                f"本页按借期从新到旧 {[r['borrowedAt'] for r in rows] == sorted((r['borrowedAt'] for r in rows), reverse=True)}")
         out("\n自检完成（全程只读，没有提交预借）")
     except CampusError as exc:
         out(f"\n✗ {exc.code}: {exc.message}")

@@ -29,6 +29,7 @@ from .session import SessionStore
 
 FIXTURES = Path(__file__).parent.parent / "mock_fixtures"
 SPORTS_FIXTURE_TODAY = date(2026, 11, 14)
+LOAN_FIXTURE_TODAY = date(2026, 11, 23)  # library-loan-history.html 以这天为“今天”编写
 LMS_FIXTURE_TODAY = date(2026, 11, 18)  # lms.json 里的截止时间以这天为“今天”编写  # sports.json 录制时的“今天”（开放日期 11-14、11-15）
 
 
@@ -276,6 +277,17 @@ class MockCampus:
         return (f'<span id="x_dplbl2">1</span>/<span id="x_gplbl2">1</span><table class="tb"><thead class="tbhead"><tr><td>序号</td>'
                 f'<td>题名</td><td>卷期</td><td>预借取书地点</td><td>提交时间</td><td>状态</td><td></td></tr></thead>'
                 f'<tbody>{rows}</tbody></table>')
+
+    async def library_my_loans(self, include_returned: bool = False) -> dict[str, Any]:
+        from .library import my_loans
+
+        self._require_login()
+        return await my_loans(self, mock_today(), include_returned=include_returned)
+
+    async def loan_history_page(self, page: int) -> str:
+        # 用脱敏后的真实页面，日期整体平移到“演示的今天”：一本还剩约两个月、一本已逾期、一本已归还
+        html = _read("library-loan-history.html")
+        return shift_dates(html, (mock_today() - LOAN_FIXTURE_TODAY).days)
 
     async def prebook_delete(self, fid: str) -> str:
         for r in self._prebooks:

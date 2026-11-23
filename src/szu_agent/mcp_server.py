@@ -908,6 +908,17 @@ def create_server(campus: Any = None) -> FastMCP:
         return await call(svc.library_my_prebooks(page))
 
     @mcp.tool(annotations=READ_ONLY)
+    async def library_my_loans(
+        include_returned: Annotated[bool, Field(description="同时列出最近还掉的书（问“我以前借过什么”时用）")] = False,
+    ) -> dict[str, Any]:
+        """我的借阅：现在借着哪些书（书名、借书日期、最迟应还日期、还剩几天 daysLeft、是否逾期 overdue），按应还日期排序。
+        用于“我借了什么书”“书什么时候要还”“有没有逾期”。日期和天数照抄结果，不要自己推算。
+        complete=false 表示借书历史太长没翻完，要告诉用户可能有更早借的书没列出。
+        不能代为续借：要续借时给 renewUrl（我的图书馆 → 当前借阅情况和续借），续借规则用 campus_guide 查。
+        这里不含“预借”申请（馆员还没送到的书），那个用 library_my_prebooks。"""
+        return await call(svc.library_my_loans(include_returned))
+
+    @mcp.tool(annotations=READ_ONLY)
     async def library_prebook_cancel_preview(
         fid: Annotated[str, Field(description="预借记录号，来自 library_my_prebooks 的 fid")],
     ) -> dict[str, Any]:

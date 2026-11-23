@@ -232,6 +232,19 @@ class RealCampus:
 
         return await cancel_prebook(self, fid, confirm=confirm)
 
+    async def library_my_loans(self, include_returned: bool = False) -> dict[str, Any]:
+        """我的借阅：正借着的书和应还日期（来自“我的借书历史”，用户保存的真实页面，见 library.my_loans）。"""
+        from .booth import beijing_now
+        from .library import my_loans
+
+        return await my_loans(self, beijing_now().date(), include_returned=include_returned)
+
+    async def loan_history_page(self, page: int) -> str:
+        # 页面的翻页是 gotopage(p) → location = bookborrowedhistory.aspx?page=p，普通 GET
+        html, _ = await self.http.get_html(f"{OPAC_URL}user/bookborrowedhistory.aspx",
+                                           params={"page": str(page)} if page > 1 else None)
+        return html
+
     # 以下是 library.PrebookBackend：只负责收发，不含业务判断
     async def prebook_form(self, ctrlno: str) -> tuple[str, str]:
         html, resp = await self.http.get_html(f"{OPAC_URL}admin_findbook/addfb.aspx", params={"ctrlno": ctrlno})

@@ -25,11 +25,12 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Any, Protocol
 
 from .contact import ContactStore, mask_email, mask_phone
 from .errors import CampusError
-from .parsers import PREBOOK_CHECK, match_pickup, page_alerts, parse_my_prebooks, parse_prebook_form
+from .parsers import PREBOOK_CHECK, match_pickup, page_alerts, parse_loan_history, parse_my_prebooks, parse_prebook_form
 
 EMAIL_RE = re.compile(r"^[\w.\-]+@([\w\-]+\.)+[A-Za-z]{2,4}$")  # 和页面 checkuemail() 一致
 PREBOOK_RULES = [
@@ -140,3 +141,54 @@ async def cancel_prebook(backend: PrebookBackend, fid: str, *, confirm: bool) ->
     if after is not None and after["cancellable"]:
         raise CampusError("LIBRARY_CANCEL_FAILED", "图书馆返回“操作成功”，但这条预借仍然可以取消，请到网页上确认", url=MY_PREBOOK_URL)
     return {**record, "cancelled": True, "cancellable": False}
+
+
+# ------------------------------------------------------------------ 我的借阅（只读）
+# 页面：我的图书馆 → 我的借书历史（user/bookborrowedhistory.aspx?page=，2026-11-23 用户保存的真实页面）。
+# 还期为空的就是正借着的书，所以“我借了什么、哪天到期”不需要另一个页面。
+# “当前借阅情况和续借”（bookborrowed.aspx）还没有真实页面，续借没接：续借次数、能否续借这里都不知道，不要编。
+# 历史按什么顺序排还没核实（真实页面只有一条），所以翻到最后一页或 LOAN_MAX_PAGES 为止，没翻完就如实说。
+LOANS_URL = "https://www.lib.szu.edu.cn/opac/user/bookborrowed.aspx"  # 我的图书馆 → 当前借阅情况和续借（给用户续借用）
+LOAN_HISTORY_URL = "https://www.lib.szu.edu.cn/opac/user/bookborrowedhistory.aspx"
+LOAN_MAX_PAGES = 5
+RETURNED_LIMIT = 20
+
+
+class LoanBackend(Protocol):
+    async def loan_history_page(self, page: int) -> str: ...  # bookborrowedhistory.aspx 的 HTML
+
+
+async def my_loans(backend: LoanBackend, today: date, *, include_returned: bool = False) -> dict[str, Any]:
+    """正借着的书（按应还日期排，带剩余天数、是否逾期）；include_returned 时附上最近还掉的书。"""
+    items: list[dict[str, Any]] = []
+    page, pages = 1, 1
+    while page <= min(pages, LOAN_MAX_PAGES):
+        data = parse_loan_history(await backend.loan_history_page(page))
+        if data is None:
+            raise CampusError("PAGE_CHANGED", "没有读到“我的借书历史”表格（可能图书馆登录跳转没有完成）", url=LOAN_HISTORY_URL)
+        items += data["items"]
+        pages, page = data["pages"], page + 1
+
+    current = []
+    for r in items:
+        if r["returnedAt"]:
+            continue
+        try:
+            left = (date.fromisoformat(r["dueDate"]) - today).days
+        except (TypeError, ValueError):
+            left = None
+        current.append({**r, "daysLeft": left, "overdue": left is not None and left < 0})
+    current.sort(key=lambda r: r["dueDate"] or "9999")
+    out: dict[str, Any] = {
+        "today": today.isoformat(),
+        "current": current,
+        "counts": {"current": len(current), "overdue": sum(r["overdue"] for r in current),
+                   "dueWithin7Days": sum(r["daysLeft"] is not None and 0 <= r["daysLeft"] <= 7 for r in current)},
+        "complete": page > pages,  # False = 历史太长没翻完，较早借出且未还的书可能没列出
+        "renewUrl": LOANS_URL,
+    }
+    if include_returned:
+        returned = sorted((r for r in items if r["returnedAt"]), key=lambda r: r["returnedAt"], reverse=True)
+        out["returned"] = returned[:RETURNED_LIMIT]
+        out["counts"]["returnedListed"] = len(out["returned"])
+    return out

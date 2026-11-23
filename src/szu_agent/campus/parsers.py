@@ -565,6 +565,36 @@ def parse_my_prebooks(html: str) -> dict[str, Any]:
             "pages": int(_num(clean(pages.get_text())) or 1) if pages else 1, "items": items}
 
 
+def parse_loan_history(html: str) -> dict[str, Any] | None:
+    """我的借书历史（user/bookborrowedhistory.aspx?page=，2026-11-23 用户保存的真实页面）。
+    列：借期 / 还期 / 最迟应还期 / 题名／著者 / 图书类型 / 登录号；还期为空 = 还没还。登录号（单册条码）不取。
+    找不到这张表（比如图书馆登录跳转没走完、停在了登录页）返回 None，不能当成“没借书”。"""
+    soup = BeautifulSoup(html, "html.parser")
+    table = next((t for t in soup.find_all("table") if "最迟应还期" in t.get_text() and "题名" in t.get_text()), None)
+    if table is None:
+        return None
+    items = []
+    for tr in table.find_all("tr"):
+        tds = tr.find_all("td")
+        if len(tds) < 5 or tr.find_parent("thead"):
+            continue
+        a = tds[3].find("a", href=True)
+        title, _, author = clean(tds[3].get_text()).partition("／")
+        items.append({
+            "ctrlno": (parse_qs(urlparse(a["href"]).query).get("ctrlno") or [None])[0] if a else None,
+            "title": clean(re.sub(r"\[[^\]]*\]\s*$", "", title)) or None,  # 去掉“[专著]”这类文献类型标识
+            "author": clean(author) or None,
+            "bookType": clean(tds[4].get_text()) or None,
+            "borrowedAt": clean(tds[0].get_text()) or None,
+            "returnedAt": clean(tds[1].get_text()) or None,
+            "dueDate": clean(tds[2].get_text()) or None,
+        })
+    page = soup.find(id=re.compile(r"dplbl2$"))
+    pages = soup.find(id=re.compile(r"gplbl2$"))
+    return {"page": int(_num(clean(page.get_text())) or 1) if page else 1,
+            "pages": int(_num(clean(pages.get_text())) or 1) if pages else 1, "items": items}
+
+
 # ------------------------------------------------------------------ 研究生成绩（研究生院 szdxwdcjapp）
 # 接口：2026-11-17 浏览器抓包；字段名参考 szu-score-helper，2026-11-17 真实账号自检（check grades）确认：
 #   POST /gsapp/sys/szdxwdcjapp/modules/wdcj/xscjcx.do，EMAP 标准分页 → datas.xscjcx.{totalSize, rows}，一行 49 个字段

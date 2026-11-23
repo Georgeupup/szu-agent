@@ -15,7 +15,9 @@ from szu_agent.campus import CampusError, SessionStore
 from szu_agent.campus.contact import ContactStore, mask_email, mask_phone
 from szu_agent.campus.http import CampusHttp
 from szu_agent.campus.mock import MockCampus
-from szu_agent.campus.parsers import match_pickup, page_alerts, parse_library_book, parse_my_prebooks, parse_prebook_form
+from szu_agent.campus.library import my_loans
+from szu_agent.campus.parsers import (match_pickup, page_alerts, parse_library_book, parse_loan_history, parse_my_prebooks,
+                                      parse_prebook_form)
 from szu_agent.campus.service import RealCampus
 from szu_agent.web.app import create_app
 
@@ -27,6 +29,7 @@ BOOK = (FIX / "library-book.html").read_text(encoding="utf-8")
 HOLDINGS = (FIX / "library-book-holdings.html").read_text(encoding="utf-8")
 MYFB = (FIX / "library-myfb.html").read_text(encoding="utf-8")
 FORM = (FIX / "library-addfb.html").read_text(encoding="utf-8")
+HISTORY = (FIX / "library-loan-history.html").read_text(encoding="utf-8")
 PHONE = "13800138000"
 
 
@@ -97,6 +100,9 @@ def library_server(check_codes: list[str], *, accept: bool = True, delete_result
             return httpx.Response(200, text="<html><script>alert('预借请求提交成功');</script></html>")
         if path.endswith("/user/myfb.aspx"):
             return httpx.Response(200, text=state["myfb"], headers=html)
+        if path.endswith("/user/bookborrowedhistory.aspx"):
+            seen.setdefault("history", []).append(dict(req.url.params))
+            return httpx.Response(200, text=HISTORY, headers=html)
         if path.endswith("/user/deletefbAjax.aspx"):
             seen["deletes"].append({**dict(req.url.params), "xhr": req.headers.get("X-Requested-With"),
                                     "referer": req.headers.get("Referer")})
@@ -125,6 +131,72 @@ def test_parse_my_prebooks():
                       "pickup": "粤海校区南区致理楼C栋1层信息中心服务大厅取书柜", "submittedAt": "2026-11-14",
                       "status": "未处理", "cancellable": True}
     assert cancelled["fid"] is None and cancelled["status"] == "读者取消" and cancelled["cancellable"] is False
+
+
+# ------------------------------ 我的借阅（我的借书历史） ------------------------------ #
+
+def test_parse_loan_history():
+    d = parse_loan_history(HISTORY)
+    assert (d["page"], d["pages"]) == (1, 1) and len(d["items"]) == 3
+    assert d["items"][0] == {"ctrlno": "1901562", "title": "三体", "author": "刘慈欣著", "bookType": "中文图书",
+                             "borrowedAt": "2026-11-19", "returnedAt": None, "dueDate": "2027-01-18"}
+    assert d["items"][1]["title"] == "Deep learning" and d["items"][1]["author"].startswith("Ian Goodfellow")
+    assert d["items"][2]["returnedAt"] == "2026-10-30"
+    # 没有借书表格（停在登录页等）→ None，不能当成“没借书”
+    assert parse_loan_history("<html><form action='login.aspx'></form></html>") is None
+
+
+def loan_server(pages: dict[int, str]):
+    seen: list[dict[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.method == "GET" and req.url.path.endswith("/opac/user/bookborrowedhistory.aspx")
+        seen.append(dict(req.url.params))
+        return httpx.Response(200, text=pages[int(req.url.params.get("page", "1"))], headers={"Content-Type": "text/html; charset=utf-8"})
+
+    return httpx.MockTransport(handler), seen
+
+
+async def test_my_loans_reads_all_pages_and_sorts_by_due_date(tmp_path):
+    two = HISTORY.replace('gplbl2">1<', 'gplbl2">2<')
+    page2 = two.replace('dplbl2">1<', 'dplbl2">2<').replace("2026-11-19", "2026-11-01").replace("2027-01-18", "2026-11-25")
+    transport, seen = loan_server({1: two, 2: page2})
+    svc = RealCampus(CampusHttp(SessionStore(tmp_path / "s.json"), transport=transport))
+    res = await my_loans(svc, __import__("datetime").date(2026, 11, 23))
+    assert seen == [{}, {"page": "2"}]  # 第 1 页不带参数，和网页一致；翻页是 ?page=2
+    assert [(r["title"], r["dueDate"], r["daysLeft"], r["overdue"]) for r in res["current"]] == [
+        ("Deep learning", "2026-10-31", -23, True), ("Deep learning", "2026-10-31", -23, True),
+        ("三体", "2026-11-25", 2, False), ("三体", "2027-01-18", 56, False)]
+    assert res["counts"] == {"current": 4, "overdue": 2, "dueWithin7Days": 1}
+    assert res["complete"] is True and "returned" not in res
+    assert res["renewUrl"].endswith("/opac/user/bookborrowed.aspx")
+
+
+async def test_my_loans_stops_at_page_limit_and_says_so(tmp_path):
+    many = HISTORY.replace('gplbl2">1<', 'gplbl2">9<')
+    transport, seen = loan_server(dict.fromkeys(range(1, 10), many))
+    svc = RealCampus(CampusHttp(SessionStore(tmp_path / "s.json"), transport=transport))
+    res = await my_loans(svc, __import__("datetime").date(2026, 11, 23), include_returned=True)
+    assert len(seen) == 5 and res["complete"] is False
+    assert res["returned"][0]["title"] == "想念地坛" and res["counts"]["returnedListed"] == 5
+
+
+async def test_my_loans_without_table_is_an_error_not_empty(tmp_path):
+    transport, _ = loan_server({1: "<html><body>请登录</body></html>"})
+    svc = RealCampus(CampusHttp(SessionStore(tmp_path / "s.json"), transport=transport))
+    with pytest.raises(CampusError) as exc:
+        await my_loans(svc, __import__("datetime").date(2026, 11, 23))
+    assert exc.value.code == "PAGE_CHANGED"
+
+
+async def test_my_loans_tool(logged_in):
+    async with mcp_client(logged_in) as call:
+        res = await call("library_my_loans")
+        assert res["ok"] and res["data"]["counts"] == {"current": 2, "overdue": 1, "dueWithin7Days": 0}
+        assert [r["title"] for r in res["data"]["current"]] == ["Deep learning", "三体"]  # 先到期的在前
+        assert "returned" not in res["data"]
+        full = await call("library_my_loans", include_returned=True)
+        assert [r["title"] for r in full["data"]["returned"]] == ["想念地坛"]
 
 
 async def test_prebook_preview_then_submit(tmp_path):
@@ -276,7 +348,7 @@ async def test_book_detail_tool(logged_in):
 
 
 def test_mock_and_real_have_same_library_methods():
-    for name in ("library_book", "library_prebook", "library_my_prebooks", "library_prebook_cancel",
+    for name in ("library_book", "library_prebook", "library_my_prebooks", "library_prebook_cancel", "library_my_loans", "loan_history_page",
                  "prebook_form", "prebook_check", "prebook_submit", "prebook_list_page", "prebook_delete"):
         assert hasattr(MockCampus, name) and hasattr(RealCampus, name)
 
@@ -304,3 +376,6 @@ async def test_selfcheck_is_read_only_and_hides_personal_fields(monkeypatch, hom
     text = "\n".join(lines)
     assert "3 册（在架 2）" in text and "返回 '0'：可以预借" in text and "2 条记录" in text and "可取消 1" in text and "Button1" in text and "6:粤海校区南区" in text
     assert "student@" not in text and seen["posts"] == []
+    assert "[bookborrowedhistory.aspx] 第 1/1 页，本页 3 条，未还 2，应还日期格式正确 True，书目编号齐全 True" in text
+    loans = next(x for x in lines if x.startswith("[bookborrowedhistory.aspx]"))
+    assert not any(t in loans for t in ("三体", "Deep", "想念地坛", "A0000001"))  # 借了哪些书不输出
