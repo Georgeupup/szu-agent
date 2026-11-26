@@ -366,7 +366,7 @@ async def test_check_lms_roster_prints_counts_not_names(tmp_path, monkeypatch):
     await selfcheck.check_lms(out=lines.append)
     text = "\n".join(lines)
     assert "[enrollments] 精简 fields 7 人，浏览器 fields 7 人，成员一致 ✓" in text
-    assert "名单里学生 5 人，标为已交 2" in text
+    assert "作业 1：时间字段 {'end_time': '11-23 23:59'}" in text and "名单里学生 5 人，标为已交 2" in text
     assert not any(n in text for n in ("陈一", "林二", "黄小明", "李老师", "张三"))
 
 
