@@ -9,6 +9,19 @@
   GET  /api/courses/{id}/homework-activities?conditions={"itemsSortBy":...}&page=1&page_size=20&reloadPage=false
                                     返回 {homework_activities, page, pages, total}；分数在每条作业的 score（字符串，未评分为 null）
   （/api/notifications 是右上角铃铛通知；助教账号收到的是“有学生交了作业”，不是自己的作业，不用）
+  GET  /api/homework/{id}/student-submissions?need_uploads_size=true（2026-11-26 抓包，助教视角）
+                                    {submissions:[{id(提交 id), created_by:{id(学生 id)}, created_at, instructor_score, score,
+                                    instructor_comment, is_redo, is_resubmitted, marked_submitted, attachments_size}]}
+                                    只有交了的人，没有姓名
+  GET  /api/activities/{id}/homework-scores（同上）{homework_scores:[{student_id, score, final_score, instructor_comment}]}
+  POST /api/course/{id}/enrollments（同上，班级成员页）JSON {fields}，返回 {enrollments:[{id, roles:[...], user:{id, name, ...}}]}
+                                    一次返回全部（不分页）；roles 里有 instructor / instructor_assistant（老师、助教），其余是学生。
+                                    浏览器的 fields 还要了学号、邮箱、班级等，这里只要 id,user(id,name),roles（UNVERIFIED：
+                                    `szu-agent check lms` 对比两种 fields 返回的人数）
+  PUT  /api/homework/{id}/make-up-homework（2026-11-26 抓包，助教视角）给指定学生开补交：
+                                    JSON {closed_time:"2026-11-28T13:32:00Z"(UTC，精确到分), student_ids:[畅课内部学生 id],
+                                    group_ids:[], submission_ids:[], homework_id}；成功返回 {"message":"已成功设定补交作业"}
+                                    （homework_id 就是 homework-activities 里作业的 id）
 
 未验证（UNVERIFIED，`szu-agent check lms` 会检查）：浏览器请求 my-courses 时 conditions 里带了学年 / 学期的内部编号
 （academic_year_id=[5]、semester_id=[9]），编号从哪个接口来还没抓到；这里不带这两项，拿全部课程后按每门课自带的
@@ -60,13 +73,13 @@ async def enter(http: Any) -> None:
         raise CampusError("PAGE_CHANGED", f"畅课登录没有跳回畅课（停在 {where(resp.url)}）", url=LMS_HOME)
 
 
-async def api(http: Any, method: str, path: str, **kw: Any) -> Any:
+async def api(http: Any, method: str, path: str, *, cache: bool = True, **kw: Any) -> Any:
     """调用畅课接口。不自动跟随跳转：没有 session 时接口会 302 去登录，
     httpx 跟随 302 会把 POST 改成 GET，最后拿到的不是我们要的结果；所以看到跳转就先 enter() 再重发一次。"""
     headers = {"Accept": "application/json, text/plain, */*", "Referer": LMS_HOME}
     for attempt in (0, 1):
         try:
-            resp = await http.request(method, f"{LMS}{path}", follow_redirects=False, cache=True, headers=headers, **kw)
+            resp = await http.request(method, f"{LMS}{path}", follow_redirects=False, cache=cache, headers=headers, **kw)
         except CampusError as exc:
             if exc.code != "PERMISSION_DENIED" or exc.details.get("status") != 401 or attempt:
                 raise
@@ -106,6 +119,42 @@ async def fetch_homework(http: Any, course_id: int) -> list[dict[str, Any]]:
         if page >= pages or not chunk:
             break
     return rows
+
+
+ENROLL_FIELDS = "id,user(id,name),roles"  # 只要编号和姓名；学号、邮箱等根本不请求
+TEACHER_ROLES = {"instructor", "instructor_assistant"}
+MAKE_UP_OK = "已成功设定补交作业"
+
+
+async def fetch_enrollments(http: Any, course_id: int) -> list[dict[str, Any]]:
+    body = await api(http, "POST", f"/api/course/{int(course_id)}/enrollments", json={"fields": ENROLL_FIELDS})
+    return _page(body, "enrollments", "班级成员")[0]
+
+
+async def fetch_submissions(http: Any, homework_id: int) -> list[dict[str, Any]]:
+    body = await api(http, "GET", f"/api/homework/{int(homework_id)}/student-submissions", params={"need_uploads_size": "true"})
+    return _page(body, "submissions", "作业提交名单")[0]
+
+
+def utc_minute(local: datetime) -> str:
+    """北京时间（无时区）→ 接口要的 UTC 写法“2026-11-28T13:32:00Z”（浏览器发的是整分）。"""
+    dt = local.replace(tzinfo=CST) if local.tzinfo is None else local
+    return dt.astimezone(timezone.utc).replace(second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:00Z")
+
+
+async def make_up_homework(http: Any, homework_id: int, student_ids: list[int], closed: datetime) -> str:
+    """给学生开补交（写操作，调用方负责预览 + 确认）。请求体照抄浏览器，按学生开补交时 group_ids / submission_ids 为空。"""
+    ids = [int(i) for i in student_ids]
+    if not ids:
+        raise CampusError("BAD_ARGUMENT", "没有选要补交的学生")
+    body = await api(http, "PUT", f"/api/homework/{int(homework_id)}/make-up-homework", cache=False, json={
+        "closed_time": utc_minute(closed), "student_ids": ids, "group_ids": [], "submission_ids": [],
+        "homework_id": int(homework_id)})
+    message = str(body.get("message") or "") if isinstance(body, dict) else ""
+    if message != MAKE_UP_OK:
+        raise CampusError("LMS_MAKEUP_FAILED", f"畅课没有确认补交设置成功：{message or '（没有提示）'}", url=LMS_HOME)
+    http.clear_cache()  # 作业列表 / 提交名单可能已缓存，设置后要重读
+    return message
 
 
 def _page(body: Any, key: str, what: str) -> tuple[list[dict[str, Any]], int]:
@@ -222,6 +271,167 @@ def normalize_teaching_homework(a: dict[str, Any], now: datetime) -> dict[str, A
         "submittedCount": count("submitted_count"),
         "unsubmittedCount": count("unsubmitted_count"),
         "scoredCount": count("scored_count"),
+    }
+
+
+# ------------------------------------------------------------------ 助教：班级名单、补交（纯函数）
+# 这里处理的是“别人”的数据：只留畅课内部编号（补交要用）和姓名（用户点名、卡片显示要用），学号等字段根本不请求；
+# 名单只在内存里（http 的 5 分钟缓存，按用户分开），不落盘。交给模型的只有用户点了名的学生。
+
+def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """全班学生 + 交没交。老师 / 助教不算；同一个学生交过多次取最新一次。
+
+    提交名单里 marked_submitted=false 的不算交了：2026-11-26 真实作业里 161 条记录中 157 条为 true，正好等于学校自己的
+    submitted_count=157；剩下 4 条和页面筛选“要求补交”的 4 人对上——开了补交、学生还没交时会有一条占位记录。"""
+    latest: dict[int, dict[str, Any]] = {}
+    for s in submissions:
+        sid = (s.get("created_by") or {}).get("id") if isinstance(s.get("created_by"), dict) else None
+        if isinstance(sid, int) and (sid not in latest or str(s.get("created_at") or "") > str(latest[sid].get("created_at") or "")):
+            latest[sid] = s
+    out = []
+    for e in enrollments:
+        user = e.get("user") if isinstance(e.get("user"), dict) else {}
+        uid, name = user.get("id"), str(user.get("name") or "").strip()
+        if not isinstance(uid, int) or not name or TEACHER_ROLES & set(e.get("roles") or []):
+            continue
+        sub = latest.get(uid)
+        submitted = sub is not None and sub.get("marked_submitted") is not False
+        at = to_beijing(sub.get("created_at")) if submitted else None
+        out.append({"id": uid, "name": name, "submitted": submitted,
+                    "status": "已交" if submitted else "要求补交" if sub is not None else "未交",
+                    "submittedAt": at.strftime("%Y-%m-%d %H:%M") if at else None,
+                    "score": sub.get("instructor_score") if submitted else None})
+    return out
+
+
+def match_students(roster: list[dict[str, Any]], names: list[str]) -> tuple[list[dict[str, Any]], list[int], list[str]]:
+    """按姓名找学生：同名的全列出来让用户在卡片上选；姓名完全一样且只有一个人时预先勾选。
+    完全一样的没有才按包含找（“小明”能找到“黄小明”），这种也要用户自己勾。返回 (候选, 预选 id, 没找到的名字)。"""
+    picked: dict[int, dict[str, Any]] = {}
+    selected: list[int] = []
+    missing: list[str] = []
+    for raw in names:
+        q = _norm(raw)
+        if not q:
+            continue
+        exact = [r for r in roster if _norm(r["name"]) == q]
+        hits = exact or [r for r in roster if q in _norm(r["name"])]
+        if not hits:
+            missing.append(raw.strip())
+            continue
+        for r in hits:
+            picked.setdefault(r["id"], r)
+        if len(exact) == 1 and not exact[0]["submitted"]:
+            selected.append(exact[0]["id"])
+    return list(picked.values()), list(dict.fromkeys(selected)), missing
+
+
+def parse_deadline(text: str | None) -> datetime | None:
+    """“2026-11-28 23:59” / “2026-11-28T23:59” / “2026/11/28 23:59”（北京时间）。只写日期 = 当天 23:59。"""
+    if not text:
+        return None
+    m = re.fullmatch(r"\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?\s*", text)
+    if not m:
+        raise CampusError("BAD_DATE", f"补交截止时间“{text}”看不懂，请用“2026-11-28 23:59”这样的写法")
+    y, mo, d, h, mi = m.groups()
+    try:
+        return datetime(int(y), int(mo), int(d), int(h) if h else 23, int(mi) if mi else 59)
+    except ValueError as exc:
+        raise CampusError("BAD_DATE", f"补交截止时间“{text}”不是有效的日期") from exc
+
+
+def deadline_options(now: datetime, wanted: datetime | None) -> list[dict[str, str]]:
+    """卡片上的截止时间按钮：用户说了时间就放第一个，另外给明天 / 3 天后 / 一周后的 23:59。"""
+    opts: list[datetime] = [wanted] if wanted else []
+    for days in (1, 3, 7):
+        d = datetime.combine(now.date() + timedelta(days=days), datetime.min.time()).replace(hour=23, minute=59)
+        if d not in opts:
+            opts.append(d)
+    names = {1: "明天", 3: "3 天后", 7: "一周后"}
+    out = []
+    for d in opts:
+        delta = (d.date() - now.date()).days
+        label = f"{names[delta]} {d:%m-%d %H:%M}" if d != wanted and delta in names else f"{d:%m-%d %H:%M}"
+        out.append({"value": d.strftime("%Y-%m-%d %H:%M"), "label": label})
+    return out
+
+
+def find_homework(rows: list[dict[str, Any]], query: str) -> dict[str, Any]:
+    """作业标题：完全一样优先，否则包含；多个时报错并列出标题让用户说清。"""
+    rows = [a for a in rows if a.get("published", True)]
+    q = _norm(query)
+    hits = [a for a in rows if str(a.get("id")) == query.strip() or _norm(str(a.get("title") or "")) == q] \
+        or [a for a in rows if q and q in _norm(str(a.get("title") or ""))]
+    titles = [str(a.get("title") or "") for a in rows][:30]
+    if not hits:
+        raise CampusError("NOT_FOUND", f"这门课里没有找到作业“{query}”", homework=titles)
+    if len(hits) > 1:
+        raise CampusError("AMBIGUOUS", f"“{query}”对应多个作业，请说清是哪一个", homework=[str(a.get("title")) for a in hits])
+    return hits[0]
+
+
+async def teaching_homework(load_courses, load_homework, course: str, homework: str, now: datetime,
+                            what: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """用户当老师 / 助教的某门课里的某次作业。what 用在报错里（“给别人开补交”“看提交名单”）。"""
+    courses = [normalize_course(c) for c in await load_courses()]
+    picked = [c for c in find_courses(courses, course) if c["role"] == "teaching"]
+    if not picked:
+        teaching = [c["name"] for c in pick_term(courses, None, now.date())[0] if c["role"] == "teaching"]
+        if find_courses(courses, course):
+            raise CampusError("PERMISSION_DENIED", f"你在“{course}”里是学生，只有老师或助教才能{what}", teaching=teaching)
+        raise CampusError("NOT_FOUND", f"没有找到你当老师或助教的课程“{course}”", teaching=teaching)
+    if len(picked) > 1:
+        raise CampusError("AMBIGUOUS", f"“{course}”对应多门课，请说清是哪一门", courses=[c["name"] for c in picked])
+    c = picked[0]
+    return c, find_homework(await load_homework(c["id"]), homework)
+
+
+# 未交 = 没交的都算（含已经开了补交、还没交的“要求补交”）
+ROSTER_FILTER = {"未交": lambda r: not r["submitted"], "要求补交": lambda r: r["status"] == "要求补交",
+                 "已交": lambda r: r["submitted"], "全部": lambda r: True}
+
+
+async def roster_report(load_courses, load_homework, load_roster, *, course: str, homework: str,
+                        status: str, now: datetime) -> dict[str, Any]:
+    """助教看某次作业的名单：未交 = 班级成员里的学生减去提交名单里的人；已交带提交时间。只有姓名，不带学号。
+    “要求补交”（开了补交还没交）已核实；页面筛选里的“补交 / 打回重做”对应哪些字段还没核实，这里不分。"""
+    c, hw = await teaching_homework(load_courses, load_homework, course, homework, now, "看全班的提交名单")
+    roster = await load_roster(c["id"], hw["id"])
+    rows = [r for r in roster if ROSTER_FILTER[status](r)]
+    end = to_beijing(hw.get("deadline") or hw.get("end_time"))
+    return {
+        "course": c["name"], "homework": str(hw.get("title") or ""),
+        "deadline": end.strftime("%Y-%m-%d %H:%M") if end else None,
+        "counts": {"students": len(roster), "submitted": sum(r["submitted"] for r in roster),
+                   "unsubmitted": sum(not r["submitted"] for r in roster),
+                   "makeupRequested": sum(r["status"] == "要求补交" for r in roster)},
+        "status": status,
+        "students": [{"name": r["name"], "status": r["status"], **({"submittedAt": r["submittedAt"]} if r["submitted"] else {})}
+                     for r in rows],
+        "url": f"{LMS}/course/{c['id']}/learning-activity",
+    }
+
+
+async def makeup_preview(load_courses, load_homework, load_roster, *, course: str, homework: str,
+                         students: list[str], deadline: str | None, now: datetime) -> dict[str, Any]:
+    """预览给学生开补交（不提交）。只能是用户当老师 / 助教的课。"""
+    c, hw = await teaching_homework(load_courses, load_homework, course, homework, now, "给别人开补交")
+    wanted = parse_deadline(deadline)
+    if wanted and wanted <= now:
+        raise CampusError("BAD_DATE", f"补交截止时间 {wanted:%Y-%m-%d %H:%M} 已经过了")
+    roster = await load_roster(c["id"], hw["id"])
+    candidates, selected, missing = match_students(roster, students)
+    if not candidates:
+        raise CampusError("NOT_FOUND", f"{c['name']}的学生名单里没有{'、'.join(missing) or '这个人'}，请核对姓名")
+    end = to_beijing(hw.get("deadline") or hw.get("end_time"))
+    options = deadline_options(now, wanted)
+    return {
+        "course": c["name"], "homework": str(hw.get("title") or ""), "homeworkId": hw["id"],
+        "originalDeadline": end.strftime("%Y-%m-%d %H:%M") if end else None,
+        "students": [{k: v for k, v in r.items() if k != "score"} for r in candidates],
+        "selected": selected, "notFound": missing,
+        "deadlineOptions": options, "deadline": options[0]["value"],
+        "url": f"{LMS}/course/{c['id']}/learning-activity",
     }
 
 

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import date, datetime, timedelta
@@ -439,6 +440,38 @@ class RealCampus:
 
         return await lms.homework_report(lambda: lms.fetch_courses(self.http), lambda cid: lms.fetch_homework(self.http, cid),
                                          course=course, term=term, pending_only=pending_only, now=beijing_now())
+
+    async def _lms_roster(self, cid: int, hid: int) -> list[dict[str, Any]]:
+        """名单 = 班级成员里的学生 + 这次作业的提交名单（2026-11-26 抓包）。"""
+        from . import lms
+
+        enrolled, subs = await asyncio.gather(lms.fetch_enrollments(self.http, cid), lms.fetch_submissions(self.http, hid))
+        return lms.build_roster(enrolled, subs)
+
+    async def lms_homework_roster(self, course: str, homework: str, status: str = "未交") -> dict[str, Any]:
+        from . import lms
+        from .booth import beijing_now
+
+        return await lms.roster_report(lambda: lms.fetch_courses(self.http), lambda cid: lms.fetch_homework(self.http, cid),
+                                       self._lms_roster, course=course, homework=homework, status=status, now=beijing_now())
+
+    async def lms_makeup_preview(self, course: str, homework: str, students: list[str],
+                                 deadline: str | None = None) -> dict[str, Any]:
+        """助教给学生开补交：预览（不提交）。"""
+        from . import lms
+        from .booth import beijing_now
+
+        return await lms.makeup_preview(lambda: lms.fetch_courses(self.http), lambda cid: lms.fetch_homework(self.http, cid),
+                                        self._lms_roster, course=course, homework=homework, students=students,
+                                        deadline=deadline, now=beijing_now())
+
+    async def lms_makeup_submit(self, homework_id: int, student_ids: list[int], deadline: str) -> dict[str, Any]:
+        from . import lms
+
+        message = await lms.make_up_homework(self.http, homework_id, student_ids, lms.parse_deadline(deadline))
+        # 核实：开了补交的学生在提交名单里会有记录（还没交的是 marked_submitted=false 的占位，见 lms.build_roster）
+        have = {(x.get("created_by") or {}).get("id") for x in await lms.fetch_submissions(self.http, homework_id)}
+        return {"message": message, "unverifiedIds": [i for i in student_ids if i not in have]}
 
     # ------------------------------------------------------------ 研究生成绩（2026-11-17 抓包 + 真实账号自检）
 

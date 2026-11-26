@@ -465,3 +465,19 @@ def test_asking_how_to_bind_opens_card(home):
         assert {"type": "tool_end", "id": "w1", "name": "wechat_bind_card", "ok": True} in evs  # 前端据此弹出绑定卡片
         result = [m for m in llm.calls[1] if m.type == "tool"][-1]
         assert json.loads(result.content)["data"] == {"bound": False}
+
+
+def test_lms_makeup_confirm_text_and_decision():
+    from szu_agent.channels.wechat import confirm_text, parse_decision
+
+    action = {"tool": "lms_makeup_confirm", "preview": {
+        "course": "大学计算机", "homework": "实验3", "deadline": "2026-11-27 23:59", "notFound": ["王五"], "selected": [2],
+        "students": [{"id": 1, "name": "张伟", "submitted": False}, {"id": 2, "name": "李四", "submitted": False}]}}
+    text = confirm_text(action)
+    assert "实验3" in text and "2026-11-27 23:59" in text and "王五" in text and "2. 李四（未交）（已选）" in text
+    pending = {"actions": [action]}
+    assert parse_decision("确认", pending) == {"approved": True}
+    assert parse_decision("确认 1,2", pending) == {"approved": True, "students": [1, 2]}
+    assert "1 到 2" in parse_decision("确认 3", pending)
+    nothing = {"actions": [{**action, "preview": {**action["preview"], "selected": []}}]}
+    assert "序号" in parse_decision("确认", nothing)

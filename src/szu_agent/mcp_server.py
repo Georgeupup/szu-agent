@@ -43,7 +43,7 @@ EVENT_KEYWORDS = ["活动", "社团", "比赛", "讲座"]
 
 @dataclass
 class PendingAction:
-    kind: Literal["reserve", "cancel", "prebook", "prebook_cancel", "booth_reserve", "booth_cancel", "renew"]
+    kind: Literal["reserve", "cancel", "prebook", "prebook_cancel", "booth_reserve", "booth_cancel", "renew", "lms_makeup"]
     params: dict[str, Any]  # 预览时锁定的参数
     expires_at: float
     user: str = LOCAL     # 谁预览的：只有同一个人能确认（多人模式）
@@ -56,7 +56,7 @@ class PendingStore:
         self._items: dict[str, PendingAction] = {}
         self._user = user_fn
 
-    def create(self, kind: Literal["reserve", "cancel", "prebook", "prebook_cancel", "booth_reserve", "booth_cancel", "renew"], params: dict[str, Any]) -> str:
+    def create(self, kind: Literal["reserve", "cancel", "prebook", "prebook_cancel", "booth_reserve", "booth_cancel", "renew", "lms_makeup"], params: dict[str, Any]) -> str:
         self._gc()
         token = secrets.token_urlsafe(8)
         self._items[token] = PendingAction(kind, params, time.monotonic() + self.TTL, self._user())
@@ -835,6 +835,69 @@ def create_server(campus: Any = None) -> FastMCP:
                 if not g["homework"]:
                     g.pop("homework")
             res["data"]["pending"] = [{k: v for k, v in p.items() if v is not None} for p in res["data"]["pending"]]
+        return res
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def lms_homework_roster(
+        course: Annotated[str, Field(description="用户当老师或助教的课程名的一部分，如“大学计算机”")],
+        homework: Annotated[str, Field(description="作业标题的一部分，如“实验3”")],
+        status: Annotated[Literal["未交", "要求补交", "已交", "全部"], Field(
+            description="要哪些人：未交（默认，含已开补交还没交的）/ 要求补交（已开补交、还没交）/ 已交 / 全部")] = "未交",
+    ) -> dict[str, Any]:
+        """助教 / 老师看某次畅课作业的学生名单：谁没交、谁交了（带提交时间）。只能用于用户当老师或助教的课（role=teaching）。
+        用于“实验3 还有谁没交”“哪些人交了”“开了补交的人交了没有”。只有姓名（同名的会出现两次），counts 是全班人数。
+        每人的 status：已交 / 未交 / 要求补交（已经开了补交、还没交）。
+        页面上的“补交（截止后交的）/ 打回重做”还没接入：用户问这些就如实说，给 url 让他在网页上筛。
+        要给没交的人开补交，用 lms_makeup_preview。"""
+        return await call(svc.lms_homework_roster(course, homework, status))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def lms_makeup_preview(
+        course: Annotated[str, Field(description="用户当老师或助教的课程名的一部分，如“大学计算机”")],
+        homework: Annotated[str, Field(description="作业标题的一部分，如“实验3”")],
+        students: Annotated[list[str], Field(min_length=1, max_length=20, description="要开补交的学生姓名（用户说的原样）")],
+        deadline: Annotated[str | None, Field(description="补交截止时间（北京时间），如“2026-11-28 23:59”；用户没说就不填，卡片上让用户点选")] = None,
+    ) -> dict[str, Any]:
+        """助教 / 老师给学生开畅课作业补交：预览（不会提交）。只能用于用户当老师或助教的课（lms_homework 里 role=teaching）。
+        按姓名在班级名单里找学生，并给出这次作业交没交；同名或只对上一部分时，候选都列在确认卡片上让用户勾选。
+        成功时返回 confirmationToken，紧接着调用 lms_makeup_confirm——界面弹出确认卡片，学生和截止时间在卡片上选，
+        不要在聊天里列学生或时间让用户回复，也不要再问“确定吗”。notFound 里的名字没在名单里找到，要告诉用户。"""
+        res = await call(svc.lms_makeup_preview(course, homework, students, deadline))
+        if not res["ok"]:
+            return res
+        p = res["data"]
+        token = pending.create("lms_makeup", {
+            "homeworkId": p["homeworkId"], "homework": p["homework"], "course": p["course"],
+            "students": {s["id"]: s["name"] for s in p["students"]}, "selected": p["selected"],
+            "deadlines": [o["value"] for o in p["deadlineOptions"]], "deadline": p["deadline"]})
+        return {"ok": True, "data": {"preview": p, "confirmationToken": token, "expiresInSeconds": PendingStore.TTL}}
+
+    @mcp.tool(annotations=WRITE)
+    async def lms_makeup_confirm(
+        confirmation_token: Annotated[str, Field(description="lms_makeup_preview 返回的 confirmationToken")],
+        student_ids: Annotated[list[int] | None, Field(description="不要填：用户在确认卡片上勾选后由系统自动填入")] = None,
+        deadline: Annotated[str | None, Field(description="不要填：用户在确认卡片上点选后由系统自动填入")] = None,
+    ) -> dict[str, Any]:
+        """【会真实提交】给用户在确认卡片上勾选的学生开补交，截止时间是卡片上选的。令牌只能用一次。
+        调用后执行会暂停，界面弹出确认卡片；只有用户点了“确认”才会提交。成功以畅课返回“已成功设定补交作业”为准，
+        提交后会重读名单核实；unverified 里的学生没在名单里看到补交记录，如实告诉用户，请他在畅课作业页面（url）核对，不要重试。"""
+        action = pending.pop(confirmation_token, "lms_makeup")
+        if action is None:
+            return TOKEN_INVALID
+        a = action.params
+        source = a["selected"] if student_ids is None else student_ids  # 空列表 = 用户一个都没勾，不退回预选
+        chosen = [i for i in dict.fromkeys(source) if i in a["students"]]  # 只能是预览时列出的学生
+        when = deadline if deadline in a["deadlines"] else a["deadline"]
+        if not chosen:
+            return {"ok": False, "error": {"code": "LMS_MAKEUP_NOTHING_SELECTED", "message": "没有选择要补交的学生",
+                                           "agentHint": "重新调用 lms_makeup_preview，让用户在卡片上勾选。"}}
+        res = await call(svc.lms_makeup_submit(a["homeworkId"], chosen, when))
+        if res["ok"]:
+            missing = res["data"].pop("unverifiedIds", [])
+            res["data"] = {**res["data"], "course": a["course"], "homework": a["homework"], "deadline": when,
+                           "students": [a["students"][i] for i in chosen]}
+            if missing:  # 畅课说成功了，但重读名单没看到这些人的补交记录
+                res["data"]["unverified"] = [a["students"][i] for i in missing]
         return res
 
     @mcp.tool(annotations=READ_ONLY)

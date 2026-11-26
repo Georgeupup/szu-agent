@@ -441,6 +441,59 @@ async def check_webvpn(out=print) -> None:
         await (mfa.aclose() if mfa else cas.aclose())
 
 
+# 浏览器在班级成员页发的 fields（2026-11-26 抓包），只用来和爱小荔精简过的 fields 对比人数
+BROWSER_ENROLL_FIELDS = ("id,user(id,email,name,nickname,user_no,comment,grade(id,name),klass(id,name,code),department(id,name,code),"
+                         "org(id,name),program(id,name),user_attributes(tag,children_names,education)),roles,aliases,retake_status,"
+                         "seat_number,data,imported_from,imported_track_id")
+
+
+async def _check_lms_roster(http: Any, course_id: int, homework: list[dict[str, Any]], out) -> None:
+    """助教补交要用的名单：精简 fields 和浏览器 fields 返回的成员是否一样；提交名单能不能和班级名单对上。只输出计数。"""
+    from collections import Counter
+
+    from .campus import lms
+
+    try:
+        mine = await lms.fetch_enrollments(http, course_id)
+        body = await lms.api(http, "POST", f"/api/course/{int(course_id)}/enrollments", json={"fields": BROWSER_ENROLL_FIELDS})
+        theirs = body.get("enrollments") if isinstance(body, dict) else None
+    except CampusError as exc:
+        out(f"[enrollments] ✗ {exc.code}: {exc.message}")
+        return
+    ids = lambda rows: sorted((r.get("user") or {}).get("id") for r in rows or [] if isinstance(r, dict))  # noqa: E731
+    out(f"[enrollments] 精简 fields {len(mine)} 人，浏览器 fields {len(theirs or [])} 人，成员{'一致 ✓' if ids(mine) == ids(theirs) else '不一致 ✗'}")
+    out(f"  精简后 user 的字段: {_keys([r['user'] for r in mine if isinstance(r.get('user'), dict)])}（应只有 id、name）")
+    out(f"  roles: {dict(Counter(tuple(r.get('roles') or []) for r in mine))}")
+    hw = next((a for a in homework if a.get("published", True)), None)
+    if not hw:
+        return
+    subs = await lms.fetch_submissions(http, hw["id"])
+    roster = lms.build_roster(mine, subs)
+    submitters = {(s.get("created_by") or {}).get("id") for s in subs}
+    out(f"[student-submissions] {len(subs)} 条提交、{len(submitters)} 人；名单里学生 {len(roster)} 人，标为已交 "
+        f"{sum(r['submitted'] for r in roster)}；提交人不在名单里的 {len(submitters - {r['id'] for r in roster})}")
+    out(f"  作业接口自己的人数：submitted_count={hw.get('submitted_count')} unsubmitted_count={hw.get('unsubmitted_count')}")
+    out(f"  字段: {sorted({k for r in subs for k in r})}")
+    # 页面筛选“已交 / 补交 / 未交 / 要求补交 / 打回重做”对应哪些字段：把这些计数和页面上各筛选的人数对一下
+    flags = ("is_redo", "is_resubmitted", "marked_submitted", "submit_by_instructor")
+    out("  标记计数: " + "，".join(f"{f}={dict(Counter(s.get(f) for s in subs))}" for f in flags))
+    end = lms.to_beijing(hw.get("deadline") or hw.get("end_time"))
+    late = sum(1 for s in subs if end and (t := lms.to_beijing(s.get("created_at"))) and t > end)
+    out(f"  截止（{end:%m-%d %H:%M}）之后提交的: {late} 条" if end else "  作业没有截止时间")
+    # 交叉表：每条提交的 (marked_submitted, is_resubmitted, is_redo, 截止后, 有没有提交时间)，用来对“补交 / 打回重做”的筛选人数
+    combo = Counter((s.get("marked_submitted"), s.get("is_resubmitted"), s.get("is_redo"),
+                     bool(end and (t := lms.to_beijing(s.get("created_at"))) and t > end), bool(s.get("created_at"))) for s in subs)
+    out("  交叉表 (marked_submitted, is_resubmitted, is_redo, 截止后提交, 有提交时间) → 条数:")
+    for k, v in sorted(combo.items(), key=lambda kv: -kv[1]):
+        out(f"    {k} → {v}")
+    roster_status = Counter(r["status"] for r in roster)
+    out(f"  爱小荔算出的状态: {dict(roster_status)}")
+    extra = sorted({k for s in subs for k in s} - {"id", "created_by", "created_at", "instructor_score", "score", "instructor_comment",
+                                                    "attachments_size", "recommend", *flags})
+    for k in extra:
+        out(f"  {k}: {dict(Counter(type(s.get(k)).__name__ if s.get(k) not in (None, '', [], {}, False, True) else repr(s.get(k)) for s in subs))}")
+
+
 async def check_lms(out=print) -> None:
     """畅课：单点登录跳转链（lms → identity → authserver）、my-courses 不带学期编号时返回哪些学期、作业列表字段。
 
@@ -503,6 +556,8 @@ async def check_lms(out=print) -> None:
                 f"有 end_time: {sum(1 for r in rows if r.get('end_time'))}")
             fn = lms.normalize_homework if role == "student" else lms.normalize_teaching_homework
             out(f"  解析后的状态: {dict(Counter(fn(r, now)['status'] for r in rows))}")
+            if role == "teaching":
+                await _check_lms_roster(http, pick["id"], rows, out)
         out("\n自检完成（只读；上面没有课程名、作业名和分数）")
     except CampusError as exc:
         out(f"\n✗ {exc.code}: {exc.message}")

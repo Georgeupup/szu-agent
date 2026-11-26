@@ -56,6 +56,7 @@ SENSITIVE_TOOLS: dict[str, str] = {
     "library_renew_confirm": "library_renew_preview",
     "booth_reserve_confirm": "booth_reserve_preview",
     "booth_cancel_confirm": "booth_cancel_preview",
+    "lms_makeup_confirm": "lms_makeup_preview",
 }
 
 def find_preview(messages: list[AnyMessage], preview_tool: str, token: str) -> dict[str, Any] | None:
@@ -137,6 +138,20 @@ def apply_user_choices(tool_calls: list[dict], actions: list[dict], decision: di
             args = {k: v for k, v in tc["args"].items() if k != "barcodes"}
             if chosen or picked is not None:  # 用户全都取消勾选 = 空列表，不能退回预选的
                 args["barcodes"] = chosen
+            tc = {**tc, "args": args}
+        elif tc["name"] == "lms_makeup_confirm":
+            # 畅课补交：勾选的学生（只接受预览里列出的）和点选的截止时间（只接受预览给的选项）；没选就用预选的
+            preview = next((a.get("preview") or {} for a in actions if a["tool"] == tc["name"]), {})
+            allowed = [s["id"] for s in preview.get("students") or []]
+            picked = decision.get("students")
+            chosen = [i for i in allowed if i in set(picked)] if picked is not None else list(preview.get("selected") or [])
+            options = [o["value"] for o in preview.get("deadlineOptions") or []]
+            when = decision.get("deadline") if decision.get("deadline") in options else preview.get("deadline")
+            args = {k: v for k, v in tc["args"].items() if k not in ("student_ids", "deadline")}
+            if chosen or picked is not None:
+                args["student_ids"] = chosen
+            if when:
+                args["deadline"] = when
             tc = {**tc, "args": args}
         out.append(tc)
     return out

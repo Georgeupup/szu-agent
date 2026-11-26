@@ -43,6 +43,8 @@ AGENT_HINTS: dict[str, str] = {
     "BOOTH_NOT_ELIGIBLE": "用户当前被禁止预约（爽约或材料不合规），把 message 原样告诉用户，不要重试。",
     "BOOTH_GRADE_REQUIRED": "预约要填年级（入学年份，如 2024）。问用户一次，用 remember_user_info 记下来，再重新预览。",
     "BOOTH_RESERVE_UNCONFIRMED": "提交了但没能确认结果。不要重试（可能重复预约），请用户在 error.url 的“我的预约记录”里查看。",
+    "AMBIGUOUS": "用户说的对应了多个，把 error 里列出的候选告诉用户，问是哪一个；不要替用户选。",
+    "LMS_MAKEUP_FAILED": "畅课没有确认补交设置成功，把 message 原样告诉用户，不要自动重试；请用户在畅课作业页面（error.url）核对。",
     "BOOTH_REQUEST_FAILED": "事务中心系统拒绝了请求，把 message 原样告诉用户，不要自动重试。",
 }
 

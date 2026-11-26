@@ -330,5 +330,250 @@
     "uploads": []
    }
   ]
+ },
+ "enrollments": {
+  "90103": [
+   {
+    "id": 700001,
+    "roles": [
+     "instructor"
+    ],
+    "user": {
+     "id": 9001,
+     "name": "李明"
+    }
+   },
+   {
+    "id": 700002,
+    "roles": [
+     "instructor_assistant"
+    ],
+    "user": {
+     "id": 108000,
+     "name": "演示助教"
+    }
+   },
+   {
+    "id": 700010,
+    "roles": [
+     "student"
+    ],
+    "user": {
+     "id": 150001,
+     "name": "张三"
+    }
+   },
+   {
+    "id": 700011,
+    "roles": [
+     "student"
+    ],
+    "user": {
+     "id": 150002,
+     "name": "李四"
+    }
+   },
+   {
+    "id": 700012,
+    "roles": [
+     "student"
+    ],
+    "user": {
+     "id": 150003,
+     "name": "王五"
+    }
+   },
+   {
+    "id": 700013,
+    "roles": [
+     "student"
+    ],
+    "user": {
+     "id": 150004,
+     "name": "赵六"
+    }
+   },
+   {
+    "id": 700014,
+    "roles": [
+     "student"
+    ],
+    "user": {
+     "id": 150005,
+     "name": "张伟"
+    }
+   },
+   {
+    "id": 700015,
+    "roles": [
+     "student"
+    ],
+    "user": {
+     "id": 150006,
+     "name": "张伟"
+    }
+   },
+   {
+    "id": 700016,
+    "roles": [
+     "student"
+    ],
+    "user": {
+     "id": 150007,
+     "name": "陈晨"
+    }
+   },
+   {
+    "id": 700017,
+    "roles": [
+     "student"
+    ],
+    "user": {
+     "id": 150008,
+     "name": "林小荔"
+    }
+   }
+  ]
+ },
+ "submissions": {
+  "21": [
+   {
+    "id": 800001,
+    "created_by": {
+     "id": 150001
+    },
+    "created_at": "2026-11-20T09:25:17Z",
+    "instructor_score": null,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   },
+   {
+    "id": 800002,
+    "created_by": {
+     "id": 150003
+    },
+    "created_at": "2026-11-21T12:00:00Z",
+    "instructor_score": null,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   },
+   {
+    "id": 800003,
+    "created_by": {
+     "id": 150007
+    },
+    "created_at": "2026-11-23T15:30:00Z",
+    "instructor_score": null,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   }
+  ],
+  "20": [
+   {
+    "id": 800101,
+    "created_by": {
+     "id": 150001
+    },
+    "created_at": "2026-11-01T10:00:00Z",
+    "instructor_score": 85,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   },
+   {
+    "id": 800101,
+    "created_by": {
+     "id": 150002
+    },
+    "created_at": "2026-11-01T10:00:00Z",
+    "instructor_score": 85,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   },
+   {
+    "id": 800101,
+    "created_by": {
+     "id": 150003
+    },
+    "created_at": "2026-11-01T10:00:00Z",
+    "instructor_score": 85,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   },
+   {
+    "id": 800101,
+    "created_by": {
+     "id": 150004
+    },
+    "created_at": "2026-11-01T10:00:00Z",
+    "instructor_score": 85,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   },
+   {
+    "id": 800101,
+    "created_by": {
+     "id": 150005
+    },
+    "created_at": "2026-11-01T10:00:00Z",
+    "instructor_score": 85,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   },
+   {
+    "id": 800101,
+    "created_by": {
+     "id": 150007
+    },
+    "created_at": "2026-11-01T10:00:00Z",
+    "instructor_score": 85,
+    "score": null,
+    "instructor_comment": "",
+    "is_redo": false,
+    "is_resubmitted": false,
+    "marked_submitted": true,
+    "submit_by_instructor": false,
+    "attachments_size": 1048576
+   }
+  ]
  }
 }

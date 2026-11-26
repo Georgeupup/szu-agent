@@ -67,8 +67,28 @@ HOMEWORK = {
 }
 
 
-def lms_server(seen, *, sso_ok=True):
-    """未登录时接口 302 去 identity（Keycloak）→ authserver；带 CASTGC 时 authserver 签 ticket 一路跳回畅课。"""
+# 2026-11-26 抓包（班级成员 / 提交名单）的结构，姓名 id 都是假的
+def member(eid, uid, name, role="student"):
+    return {"id": eid, "roles": [role], "aliases": [None], "data": {}, "imported_from": None, "retake_status": False,
+            "seat_number": "", "user": {"id": uid, "name": name}}
+
+
+ENROLLMENTS = [member(1, 6001, "李老师", "instructor"), member(2, 100001, "张三", "instructor_assistant"),
+               member(10, 152001, "陈一"), member(11, 152002, "林二"), member(12, 152003, "黄小明"), member(13, 152004, "黄小明"),
+               member(14, 152005, "黄明")]
+SUBMISSIONS = [
+    {"id": 578401, "created_by": {"id": 152001}, "created_at": "2026-11-20T09:25:17Z", "instructor_score": 84, "score": None,
+     "instructor_comment": "", "is_redo": False, "is_resubmitted": False, "marked_submitted": True, "attachments_size": 14528171},
+    {"id": 578402, "created_by": {"id": 152001}, "created_at": "2026-11-22T01:00:00Z", "instructor_score": None, "score": None},
+    {"id": 578403, "created_by": {"id": 152003}, "created_at": "2026-11-21T08:00:00Z", "instructor_score": None, "score": None},
+]
+
+
+def lms_server(seen, *, sso_ok=True, makeup_records=True):
+    """未登录时接口 302 去 identity（Keycloak）→ authserver；带 CASTGC 时 authserver 签 ticket 一路跳回畅课。
+    开补交后，没交的学生在提交名单里多一条 marked_submitted=false 的占位记录（makeup_records=False 模拟没出现）。"""
+    subs = [dict(x) for x in SUBMISSIONS]
+
     def handler(req: httpx.Request):
         url = req.url
         seen.append((req.method, url.host, url.path, req.content.decode() if req.content else "", dict(url.params)))
@@ -83,6 +103,15 @@ def lms_server(seen, *, sso_ok=True):
                 return httpx.Response(200, text="<html>畅课</html>")
             if url.path == "/api/my-courses":
                 return httpx.Response(200, json={"courses": COURSES, "page": 1, "pages": 1, "total": len(COURSES)})
+            if url.path == "/api/course/502/enrollments" and req.method == "POST":
+                return httpx.Response(200, json={"enrollments": ENROLLMENTS})
+            if url.path == "/api/homework/21/student-submissions":
+                return httpx.Response(200, json={"submissions": subs})
+            if url.path.endswith("/make-up-homework") and req.method == "PUT":
+                have = {x["created_by"]["id"] for x in subs}
+                subs.extend({"id": 1, "created_by": {"id": i}, "created_at": "2026-11-26T13:32:15Z", "marked_submitted": False}
+                            for i in json.loads(req.content)["student_ids"] if makeup_records and i not in have)
+                return httpx.Response(200, json={"message": "\u5df2\u6210\u529f\u8bbe\u5b9a\u8865\u4ea4\u4f5c\u4e1a"})
             if url.path.endswith("/homework-activities"):
                 cid = int(url.path.split("/")[3])
                 return httpx.Response(200, json={"homework_activities": HOMEWORK.get(cid, []), "page": 1, "pages": 1})
@@ -218,3 +247,169 @@ async def test_mock_lms_follows_today(monkeypatch, logged_in):
     due = [p for p in data["pending"] if p["status"] == "待交"]
     assert due and all(p["deadline"] > "2027-01-05" and p["hoursLeft"] > 0 for p in due)  # 演示站一直有待交作业
     assert date.fromisoformat(data["now"][:10]) == date(2027, 1, 5)
+
+
+def test_utc_minute():
+    assert lms.utc_minute(datetime(2026, 11, 28, 21, 32, 45)) == "2026-11-28T13:32:00Z"
+    assert lms.utc_minute(datetime(2026, 11, 29, 7, 0)) == "2026-11-28T23:00:00Z"  # 跨日
+
+
+async def test_make_up_request_copied_from_browser(tmp_path):
+    """2026-11-26 抓包：PUT /api/homework/900021/make-up-homework，载荷 117 字节（和浏览器一样的字段顺序）。"""
+    seen = []
+    svc = real(tmp_path, seen)
+    msg = await lms.make_up_homework(svc.http, 900021, [152002], datetime(2026, 11, 28, 21, 32))
+    assert msg == "已成功设定补交作业"
+    # 还没有畅课 session 时第一次 PUT 被 302 去登录（没执行），走完单点登录后重发一次
+    put = [s for s in seen if s[0] == "PUT"]
+    assert put[-1][2] == "/api/homework/900021/make-up-homework"
+    assert json.loads(put[-1][3]) == {"closed_time": "2026-11-28T13:32:00Z", "student_ids": [152002],
+                                     "group_ids": [], "submission_ids": [], "homework_id": 900021}
+
+
+async def test_make_up_without_confirmation_message_fails(tmp_path):
+    def handler(req):
+        return httpx.Response(200, json={"message": "作业不存在"})
+    store = SessionStore(tmp_path / "s.json")
+    mock_login(store)
+    http = CampusHttp(store, transport=httpx.MockTransport(handler))
+    with pytest.raises(CampusError) as e:
+        await lms.make_up_homework(http, 1, [2], datetime(2026, 11, 28, 21, 0))
+    assert e.value.code == "LMS_MAKEUP_FAILED"
+    with pytest.raises(CampusError):
+        await lms.make_up_homework(http, 1, [], datetime(2026, 11, 28, 21, 0))
+
+
+def test_roster_and_name_matching():
+    roster = lms.build_roster(ENROLLMENTS, SUBMISSIONS)
+    assert [r["name"] for r in roster] == ["陈一", "林二", "黄小明", "黄小明", "黄明"]  # 老师、助教不算
+    chen = roster[0]
+    assert chen["submitted"] and chen["submittedAt"] == "2026-11-22 09:00"  # 交了两次取最新
+    cands, selected, missing = lms.match_students(roster, ["林二", "黄小明", "陈一", "王五"])
+    assert [c["id"] for c in cands] == [152002, 152003, 152004, 152001]
+    assert selected == [152002]  # 同名的两个不预选；已交的陈一也不预选
+    assert missing == ["王五"]
+    cands, selected, _ = lms.match_students(roster, ["小明"])  # 只对上一部分：列出来让用户勾，不预选
+    assert [c["id"] for c in cands] == [152003, 152004] and selected == []
+    cands, selected, _ = lms.match_students(roster, ["黄明"])  # 完全一样的优先，不会带出“黄小明”
+    assert [c["id"] for c in cands] == [152005] and selected == [152005]
+
+
+def test_deadline_parsing_and_options():
+    assert lms.parse_deadline("2026-11-28 21:30") == datetime(2026, 11, 28, 21, 30)
+    assert lms.parse_deadline("2026/11/28") == datetime(2026, 11, 28, 23, 59)
+    with pytest.raises(CampusError):
+        lms.parse_deadline("下周五")
+    opts = lms.deadline_options(datetime(2026, 11, 26, 21, 0), datetime(2026, 11, 28, 12, 0))
+    assert [o["value"] for o in opts] == ["2026-11-28 12:00", "2026-11-27 23:59", "2026-11-29 23:59", "2026-12-03 23:59"]
+
+
+async def test_makeup_preview_requests_and_privacy(tmp_path, at_nov18):
+    seen = []
+    svc = real(tmp_path, seen)
+    p = await svc.lms_makeup_preview("大学计算机", "实验3", ["林二", "黄小明"], "2026-11-28 23:59")
+    assert p["homeworkId"] == 21 and p["course"] == "大学计算机" and p["originalDeadline"] == "2026-11-23 23:59"
+    assert [s["name"] for s in p["students"]] == ["林二", "黄小明", "黄小明"] and p["selected"] == [152002]
+    assert p["deadline"] == "2026-11-28 23:59" and p["notFound"] == []
+    text = json.dumps(p, ensure_ascii=False)
+    assert "陈一" not in text and "黄明\"" not in text  # 用户没点名的学生不交给模型
+    assert not [x for x in seen if x[0] == "PUT"]  # 预览绝不提交
+    [enroll] = [x for x in seen if x[2] == "/api/course/502/enrollments"]
+    assert enroll[0] == "POST" and json.loads(enroll[3]) == {"fields": "id,user(id,name),roles"}  # 不请求学号、邮箱
+    [subs] = [x for x in seen if x[2] == "/api/homework/21/student-submissions"]
+    assert subs[0] == "GET" and subs[4] == {"need_uploads_size": "true"}
+
+
+async def test_makeup_only_for_teaching_courses(tmp_path, at_nov18):
+    svc = real(tmp_path, [])
+    with pytest.raises(CampusError) as e:
+        await svc.lms_makeup_preview("计算机网络", "实验1", ["林二"])
+    assert e.value.code == "PERMISSION_DENIED"
+    with pytest.raises(CampusError) as e:
+        await svc.lms_makeup_preview("大学计算机", "实验", ["林二"])  # 实验2、实验3 都对得上
+    assert e.value.code == "AMBIGUOUS"
+    with pytest.raises(CampusError) as e:
+        await svc.lms_makeup_preview("大学计算机", "实验3", ["王五"])
+    assert e.value.code == "NOT_FOUND"
+    with pytest.raises(CampusError) as e:
+        await svc.lms_makeup_preview("大学计算机", "实验3", ["林二"], "2026-11-01 12:00")
+    assert e.value.code == "BAD_DATE"
+
+
+async def test_makeup_tools_token_flow(logged_in):
+    from .test_mcp_server import mcp_client
+
+    async with mcp_client(logged_in) as call:
+        pre = await call("lms_makeup_preview", course="大学计算机", homework="实验3", students=["李四", "张伟"])
+        token, p = pre["data"]["confirmationToken"], pre["data"]["preview"]
+        assert [s["name"] for s in p["students"]] == ["李四", "张伟", "张伟"] and p["selected"] == [150002]
+        # 不在预览名单里的学生被丢掉
+        bad = await call("lms_makeup_confirm", confirmation_token=token, student_ids=[150001])
+        assert bad["error"]["code"] == "LMS_MAKEUP_NOTHING_SELECTED"
+        token = (await call("lms_makeup_preview", course="大学计算机", homework="实验3", students=["李四", "张伟"]))["data"]["confirmationToken"]
+        done = await call("lms_makeup_confirm", confirmation_token=token, student_ids=[150002, 150006], deadline="1999-01-01 00:00")
+        assert done["ok"] and done["data"]["students"] == ["李四", "张伟"]
+        assert done["data"]["deadline"] == p["deadline"]  # 不在选项里的截止时间不接受，用预选的
+        again = await call("lms_makeup_confirm", confirmation_token=token)
+        assert again["error"]["code"] == "TOKEN_INVALID"
+
+
+async def test_check_lms_roster_prints_counts_not_names(tmp_path, monkeypatch):
+    from szu_agent import selfcheck
+
+    seen = []
+    store = SessionStore(tmp_path / "s.json")
+    mock_login(store)
+    monkeypatch.setattr(selfcheck, "SessionStore", lambda: store)
+    monkeypatch.setattr(selfcheck, "CampusHttp", lambda st, **kw: CampusHttp(st, transport=lms_server(seen)))
+    lines = []
+    await selfcheck.check_lms(out=lines.append)
+    text = "\n".join(lines)
+    assert "[enrollments] 精简 fields 7 人，浏览器 fields 7 人，成员一致 ✓" in text
+    assert "名单里学生 5 人，标为已交 2" in text
+    assert not any(n in text for n in ("陈一", "林二", "黄小明", "李老师", "张三"))
+
+
+async def test_homework_roster_unsubmitted(tmp_path, at_nov18):
+    seen = []
+    svc = real(tmp_path, seen)
+    r = await svc.lms_homework_roster("大学计算机", "实验3")
+    assert r["counts"] == {"students": 5, "submitted": 2, "unsubmitted": 3, "makeupRequested": 0}
+    assert r["students"] == [{"name": "林二", "status": "未交"}, {"name": "黄小明", "status": "未交"}, {"name": "黄明", "status": "未交"}]
+    done = await svc.lms_homework_roster("大学计算机", "实验3", "已交")
+    assert done["students"] == [{"name": "陈一", "status": "已交", "submittedAt": "2026-11-22 09:00"},
+                                {"name": "黄小明", "status": "已交", "submittedAt": "2026-11-21 16:00"}]
+    assert "152001" not in json.dumps(done)  # 畅课内部编号不给模型
+    with pytest.raises(CampusError) as e:
+        await svc.lms_homework_roster("计算机网络", "实验1")
+    assert e.value.code == "PERMISSION_DENIED"
+    assert not [x for x in seen if x[0] == "PUT"]
+
+
+async def test_homework_roster_tool_in_demo(logged_in):
+    from .test_mcp_server import mcp_client
+
+    async with mcp_client(logged_in) as call:
+        r = await call("lms_homework_roster", course="大学计算机", homework="实验3")
+        assert r["ok"] and [s["name"] for s in r["data"]["students"]] == ["李四", "赵六", "张伟", "张伟", "林小荔"]
+        assert (await call("lms_homework_roster", course="大学计算机", homework="实验3", status="全部"))["data"]["counts"]["students"] == 8
+
+
+def test_marked_submitted_false_is_makeup_requested():
+    """2026-11-26 真实作业：marked_submitted=false 的 4 条 = 页面“要求补交”4 人，学校的 submitted_count 不算它们。"""
+    subs = SUBMISSIONS + [{"id": 9, "created_by": {"id": 152002}, "created_at": "2026-11-26T13:32:15Z", "marked_submitted": False}]
+    roster = {r["id"]: r for r in lms.build_roster(ENROLLMENTS, subs)}
+    assert roster[152002]["status"] == "要求补交" and not roster[152002]["submitted"] and roster[152002]["submittedAt"] is None
+    assert roster[152001]["status"] == "已交" and roster[152004]["status"] == "未交"
+
+
+async def test_makeup_verified_by_rereading_roster(tmp_path, at_nov18):
+    svc = real(tmp_path, [])
+    r = await svc.lms_makeup_submit(21, [152002], "2026-11-28 23:59")
+    assert r["unverifiedIds"] == []
+    assert (await svc.lms_homework_roster("大学计算机", "实验3", "要求补交"))["students"] == [{"name": "林二", "status": "要求补交"}]
+    seen = []
+    store = SessionStore(tmp_path / "s2.json")
+    mock_login(store)
+    quiet = RealCampus(CampusHttp(store, transport=lms_server(seen, makeup_records=False)))
+    assert (await quiet.lms_makeup_submit(21, [152004], "2026-11-28 23:59"))["unverifiedIds"] == [152004]

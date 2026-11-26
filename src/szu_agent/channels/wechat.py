@@ -299,6 +299,17 @@ def parse_decision(text: str, pending: dict[str, Any]) -> dict[str, Any] | str |
                     decision["books"], used = [opts[int(n) - 1] for n in dict.fromkeys(nums)], True
             elif not p.get("selected"):
                 return "请回复「确认 序号」选要续借的书（多本用逗号隔开），或「确认 全部」"
+        elif a.get("tool") == "lms_makeup_confirm" and p.get("students"):
+            opts = [st["id"] for st in p["students"]]
+            if arg is not None:
+                nums = re.split(r"[\s,，、]+", arg.strip())
+                if not all(n.isdigit() for n in nums):
+                    return None
+                if not all(1 <= int(n) <= len(opts) for n in nums):
+                    return f"学生的序号是 1 到 {len(opts)}，请回复「确认 1,2」这样的序号"
+                decision["students"], used = [opts[int(n) - 1] for n in dict.fromkeys(nums)], True
+            elif not p.get("selected"):
+                return "请回复「确认 序号」选要开补交的学生（多个用逗号隔开）"
     if arg is not None and not used:
         return None  # “确认 xxx”但这个操作没有可选的东西：当成普通消息交给模型
     return decision
@@ -319,6 +330,10 @@ def confirm_text(action: dict[str, Any]) -> str:
     elif tool == "library_renew_confirm":
         head, rows = "确认续借", []
         note = p.get("note") or "每本书在一个借期内只能续借一次，续借后不能撤销。"
+    elif tool == "lms_makeup_confirm":
+        head, rows = "确认开放补交", [("课程", p.get("course")), ("作业", p.get("homework")), ("原截止", p.get("originalDeadline")),
+                                     ("补交截止", p.get("deadline")), ("没找到", "、".join(p.get("notFound") or []))]
+        note = "提交后选中的学生在截止时间前可以补交这次作业。"
     elif tool == "booth_reserve_confirm":
         sel = [s for s in p.get("freeSlots") or [] if s["index"] in set(p.get("selectedSlots") or [])]
         when = f"{sel[0]['start']}-{sel[-1]['end']}" if sel else p.get("time")
@@ -361,6 +376,12 @@ def confirm_text(action: dict[str, Any]) -> str:
                 lines.append(f"  ×《{b.get('title')}》{due}，{b.get('reason') or '不能续借'}")
         reply = ("回复「确认」续借已选的书，或「确认 1,2」「确认 全部」换选择；回复「取消」放弃。" if sel
                  else "回复「确认 序号」选要续借的书（多本用逗号隔开），或「确认 全部」；回复「取消」放弃。")
+    elif tool == "lms_makeup_confirm" and p.get("students"):
+        sel = set(p.get("selected") or [])
+        for n, st in enumerate(p["students"], 1):
+            lines.append(f"  {n}. {st.get('name')}（{'已交' if st.get('submitted') else st.get('status') or '未交'}）" + ("（已选）" if st["id"] in sel else ""))
+        reply = ("回复「确认」给已选的学生开补交，或「确认 1,2」换选择；要改截止时间就直接告诉我；回复「取消」放弃。" if sel
+                 else "回复「确认 序号」选学生（多个用逗号隔开）；要改截止时间就直接告诉我；回复「取消」放弃。")
     elif tool == "booth_reserve_confirm" and p.get("freeSlots"):
         limit = p.get("maxSlotsPerDay") or 4
         lines.append(f"可约时段：{'、'.join(free_ranges(p['freeSlots']))}（半小时一格，连续最多 {limit} 格）")

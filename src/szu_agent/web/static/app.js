@@ -21,6 +21,7 @@ const TOOL_LABELS = {
   library_my_prebooks: "查看我的预借", library_my_loans: "查看我的借阅", library_renew_preview: "预览续借", library_renew_confirm: "续借", library_prebook_cancel_preview: "预览取消预借", library_prebook_cancel_confirm: "取消预借",
   campus_guide: "查校园资料库", campus_navigate: "查校园地图", shuttle_status: "查校园小巴", academic_calendar: "查校历", policy_search: "查评选细则", booth_list: "查看公共空间", booth_slots: "查询空间时段", booth_my_reservations: "查看空间预约",
   booth_reserve_preview: "生成空间预约预览", booth_reserve_confirm: "提交空间预约", booth_cancel_preview: "预览取消空间预约", booth_cancel_confirm: "取消空间预约",
+  lms_homework_roster: "查看作业提交名单", lms_makeup_preview: "生成补交预览", lms_makeup_confirm: "设置作业补交",
 };
 const WEEK = "日一二三四五六";
 
@@ -509,6 +510,9 @@ function confirmRows(action) {
     return [["图书", p.title], ["取书地点", p.pickup], ["提交日期", p.submittedAt], ["状态", p.status]].filter(([, v]) => v);
   if (action.tool === "library_renew_confirm")  // 续借哪几本在下面勾选
     return [];
+  if (action.tool === "lms_makeup_confirm")  // 学生和截止时间在下面选
+    return [["课程", p.course], ["作业", p.homework], ["原截止", p.originalDeadline],
+            ["没找到", (p.notFound || []).join("、")]].filter(([, v]) => v);
   if (action.tool === "library_prebook_confirm")  // 取书地点在下面用按钮选
     return [["图书", p.book], ["通知手机", p.phone], ["通知邮箱", p.email]].filter(([, v]) => v);
   if (action.tool === "booth_reserve_confirm")  // 时段在下面的格子里点选，这一行跟着选择更新
@@ -529,8 +533,10 @@ function addConfirm(payload) {
     const isPrebook = action.tool === "library_prebook_confirm";
     const isPrebookCancel = action.tool === "library_prebook_cancel_confirm";
     const isRenew = action.tool === "library_renew_confirm";
-    const head = isRenew ? "确认续借" : isPrebookCancel ? "确认取消这条预借？" : isPrebook ? "确认预借这本书" : isCancel ? "确认取消这条预约？" : "确认预约";
-    const note = isRenew ? (action.preview?.note || "每本书在一个借期内只能续借一次，续借后不能撤销。")
+    const isMakeup = action.tool === "lms_makeup_confirm";
+    const head = isMakeup ? "确认开放补交" : isRenew ? "确认续借" : isPrebookCancel ? "确认取消这条预借？" : isPrebook ? "确认预借这本书" : isCancel ? "确认取消这条预约？" : "确认预约";
+    const note = isMakeup ? "提交后选中的学生在截止时间前可以补交这次作业。"
+      : isRenew ? (action.preview?.note || "每本书在一个借期内只能续借一次，续借后不能撤销。")
       : isPrebookCancel ? "取消后馆员不会再为你取书；之后还需要的话可以重新预借。"
       : isPrebook ? "馆员会把书送到取书地点。收到到书通知后请在 3 天内去取，违约三次会被暂停预借资格 30 天。"
       : isBooth ? "提交后立即生效。请在预约时段内入场，预约结束仍未入场算爽约，一个月内爽约三次会被禁约 30 天。"
@@ -543,14 +549,15 @@ function addConfirm(payload) {
       ${pickupChooser(action)}
       ${bookChooser(action)}
       ${slotChooser(action)}
+      ${makeupChooser(action)}
       <p class="note">${note}</p>
       <div class="actions">
-        <button class="btn primary" data-ok="1">${isRenew ? "确认续借" : isPrebook ? "确认预借" : isCancel || isPrebookCancel ? "确认取消" : "确认预约"}</button>
+        <button class="btn primary" data-ok="1">${isMakeup ? "确认补交" : isRenew ? "确认续借" : isPrebook ? "确认预借" : isCancel || isPrebookCancel ? "确认取消" : "确认预约"}</button>
         <button class="btn ghost" data-ok="0">再想想</button>
       </div>`;
     const ok = card.querySelector("[data-ok='1']");
     const picks = card.querySelectorAll(".choice button");
-    if (picks.length) {
+    if (picks.length && !isMakeup) {
       ok.disabled = !card.querySelector(".choice button.on");
       picks.forEach((b) => b.addEventListener("click", () => {
         picks.forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", x === b); });
@@ -559,10 +566,12 @@ function addConfirm(payload) {
     }
     const slotPick = isBooth ? wireSlotChooser(card, action.preview || {}, ok) : null;
     const bookPick = isRenew ? wireBookChooser(card, ok) : null;
+    const makeupPick = isMakeup ? wireMakeupChooser(card, ok) : null;
     card.querySelectorAll(".actions button").forEach((b) => b.addEventListener("click", () => {
       if (b.disabled) return;
       if (slotPick) return decide(card, b.dataset.ok === "1", { slots: slotPick() });
       if (bookPick) return decide(card, b.dataset.ok === "1", { books: bookPick() });
+      if (makeupPick) return decide(card, b.dataset.ok === "1", makeupPick());
       const picked = card.querySelector(".choice button.on");
       decide(card, b.dataset.ok === "1", picked ? { pickup: picked.dataset.value } : {});
     }));
@@ -603,6 +612,42 @@ function wireBookChooser(card, okBtn) {
   }));
   okBtn.disabled = !picked().length;
   return () => { btns.forEach((b) => { b.disabled = true; }); return picked(); };
+}
+
+// 畅课补交：按姓名找到的学生（同名都列出来，多选）+ 补交截止时间（单选）。选择随“确认”交给后端，由图写进工具调用
+function makeupChooser(action) {
+  const p = action.preview || {};
+  if (action.tool !== "lms_makeup_confirm" || !p.students?.length) return "";
+  const sel = new Set(p.selected || []);
+  return `<div class="choice-label">选择学生（可多选）</div><div class="book-pick makeup-students" role="group" aria-label="学生">${
+    p.students.map((s) => {
+      const sub = s.submitted ? `已交 ${esc(s.submittedAt || "")}` : esc(s.status || "未交");
+      return `<button type="button" data-id="${s.id}" aria-pressed="${sel.has(s.id)}" class="${sel.has(s.id) ? "on" : ""}">
+        <span class="bp-title">${esc(s.name)}</span><span class="bp-sub">${sub}</span></button>`;
+    }).join("")}</div>
+    <div class="choice-label">补交截止时间</div><div class="choice makeup-deadline" role="radiogroup" aria-label="补交截止时间">${
+    (p.deadlineOptions || []).map((o) => `<button type="button" role="radio" data-value="${esc(o.value)}" aria-checked="${o.value === p.deadline}"
+      class="${o.value === p.deadline ? "on" : ""}">${esc(o.label)}</button>`).join("")}</div>`;
+}
+function wireMakeupChooser(card, okBtn) {
+  const people = [...card.querySelectorAll(".makeup-students button")];
+  const times = [...card.querySelectorAll(".makeup-deadline button")];
+  const state = () => ({ students: people.filter((b) => b.classList.contains("on")).map((b) => +b.dataset.id),
+                         deadline: times.find((b) => b.classList.contains("on"))?.dataset.value });
+  const check = () => { const s = state(); okBtn.disabled = !s.students.length || !s.deadline; };
+  people.forEach((b) => b.addEventListener("click", () => {
+    if (b.disabled) return;
+    const on = !b.classList.contains("on");
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+    check();
+  }));
+  times.forEach((b) => b.addEventListener("click", () => {
+    if (b.disabled) return;
+    times.forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", x === b); });
+    check();
+  }));
+  check();
+  return () => { people.forEach((b) => { b.disabled = true; }); return state(); };
 }
 
 // 公共空间：像学校页面一样点选半小时格子（连续、最多 maxSlotsPerDay 格）。选择随“确认”交给后端，由图写进工具调用

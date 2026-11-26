@@ -421,6 +421,47 @@ class MockCampus:
         now = datetime.combine(mock_today(), beijing_now().time())
         return await lms.homework_report(load, load_hw, course=course, term=term, pending_only=pending_only, now=now)
 
+    def _lms_teaching(self):
+        """助教功能共用的演示数据加载函数：(课程, 作业, 名单, 现在)。"""
+        from . import lms
+        from .booth import beijing_now
+
+        self._require_login()
+        data = self._lms_data()
+
+        async def load() -> list[dict[str, Any]]:
+            return data["courses"]
+
+        async def load_hw(cid: int) -> list[dict[str, Any]]:
+            return data["homework"].get(str(cid), [])
+
+        async def roster(cid: int, hid: int) -> list[dict[str, Any]]:
+            return lms.build_roster(data["enrollments"].get(str(cid), []), data["submissions"].get(str(hid), []))
+        return load, load_hw, roster, datetime.combine(mock_today(), beijing_now().time())
+
+    async def lms_homework_roster(self, course: str, homework: str, status: str = "未交") -> dict[str, Any]:
+        from . import lms
+
+        load, load_hw, roster, now = self._lms_teaching()
+        return await lms.roster_report(load, load_hw, roster, course=course, homework=homework, status=status, now=now)
+
+    async def lms_makeup_preview(self, course: str, homework: str, students: list[str],
+                                 deadline: str | None = None) -> dict[str, Any]:
+        from . import lms
+
+        load, load_hw, roster, now = self._lms_teaching()
+        return await lms.makeup_preview(load, load_hw, roster, course=course, homework=homework, students=students,
+                                        deadline=deadline, now=now)
+
+    async def lms_makeup_submit(self, homework_id: int, student_ids: list[int], deadline: str) -> dict[str, Any]:
+        from . import lms
+
+        self._require_login()
+        lms.parse_deadline(deadline)
+        if not student_ids:
+            raise CampusError("BAD_ARGUMENT", "没有选要补交的学生")
+        return {"message": lms.MAKE_UP_OK, "unverifiedIds": []}
+
     # 体育预约
     async def sports_campuses(self) -> dict[str, Any]:
         return {"items": [{"name": c} for c in self.sports["campuses"]]}

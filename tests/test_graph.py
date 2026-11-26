@@ -238,3 +238,19 @@ def test_apply_user_choices_for_renew():
     assert apply_user_choices(call, actions, {"books": ["B2", "X"]})[0]["args"]["barcodes"] == []  # 不能续借的、不存在的丢掉
     assert apply_user_choices(call, actions, {"books": []})[0]["args"]["barcodes"] == []  # 全取消勾选：不退回预选
     assert apply_user_choices(call, actions, {})[0]["args"]["barcodes"] == ["A1"]  # 没动选择：用卡片上预选的（模型填的 B2 丢掉）
+
+
+def test_apply_user_choices_for_lms_makeup():
+    from szu_agent.agent.graph import apply_user_choices
+
+    call = [{"name": "lms_makeup_confirm", "args": {"confirmation_token": "t", "student_ids": [9], "deadline": "2030-01-01 00:00"},
+             "id": "x", "type": "tool_call"}]
+    preview = {"students": [{"id": 1}, {"id": 2}, {"id": 3}], "selected": [1], "deadline": "2026-11-27 23:59",
+               "deadlineOptions": [{"value": "2026-11-27 23:59"}, {"value": "2026-11-29 23:59"}]}
+    actions = [{"tool": "lms_makeup_confirm", "preview": preview}]
+    args = apply_user_choices(call, actions, {"students": [3, 2, 99], "deadline": "2026-11-29 23:59"})[0]["args"]
+    assert args["student_ids"] == [2, 3] and args["deadline"] == "2026-11-29 23:59"  # 名单外的 99 丢掉
+    args = apply_user_choices(call, actions, {})[0]["args"]
+    assert args["student_ids"] == [1] and args["deadline"] == "2026-11-27 23:59"  # 模型填的 9 和截止时间都丢掉
+    assert apply_user_choices(call, actions, {"students": []})[0]["args"]["student_ids"] == []  # 全取消：不退回预选
+    assert apply_user_choices(call, actions, {"deadline": "2030-01-01 00:00"})[0]["args"]["deadline"] == "2026-11-27 23:59"

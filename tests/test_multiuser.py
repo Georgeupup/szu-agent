@@ -45,6 +45,20 @@ def test_pending_token_bound_to_user():
     assert store.pop(token, "reserve").params == {"x": 1}
 
 
+async def test_lms_makeup_token_is_per_user(multi):
+    """畅课补交：B 拿到 A 预览签发的令牌也提交不了（令牌里锁着 A 班上的学生名单）。"""
+    ua, ub = users.user_id_for(A), users.user_id_for(B)
+    for uid, no in ((ua, A), (ub, B)):
+        await MockCas(SessionStore(users.session_path(uid, mock=True))).password_login(no, "pw")
+    async with create_connected_server_and_client_session(create_server()) as session:
+        async def call(meta, name, args):
+            return (await session.call_tool(name, args, meta={"user_id": meta})).structuredContent
+        pre = await call(ua, "lms_makeup_preview", {"course": "大学计算机", "homework": "实验3", "students": ["李四"]})
+        token = pre["data"]["confirmationToken"]
+        assert (await call(ub, "lms_makeup_confirm", {"confirmation_token": token}))["error"]["code"] == "TOKEN_INVALID"
+        assert (await call(ua, "lms_makeup_confirm", {"confirmation_token": token}))["ok"]
+
+
 async def test_mcp_routes_by_request_meta(multi):
     """工具进程按请求元数据里的 user_id 选登录凭证；多人模式下没带身份就拒绝，绝不退回本机账号。"""
     ua, ub = users.user_id_for(A), users.user_id_for(B)
