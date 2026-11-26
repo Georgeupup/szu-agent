@@ -18,6 +18,9 @@
                                     一次返回全部（不分页）；roles 里有 instructor / instructor_assistant（老师、助教），其余是学生。
                                     浏览器的 fields 还要了学号、邮箱、班级等，这里只要 id,user(id,name),roles（UNVERIFIED：
                                     `szu-agent check lms` 对比两种 fields 返回的人数）
+  GET  /api/homeworks/{id}/logs?log_type=make_up_homework（2026-11-26 抓包，注意是 homeworks 复数）补交操作日志：
+                                    {logs:[{created_at, log_type, target_id, req_json:{closed_time, student_ids, group_ids, homework_id},
+                                    data:{comment, student_ids}, students:[姓名], user_name(操作人)}]}——只取编号和截止时间，姓名不取
   PUT  /api/homework/{id}/make-up-homework（2026-11-26 抓包，助教视角）给指定学生开补交：
                                     JSON {closed_time:"2026-11-28T13:32:00Z"(UTC，精确到分), student_ids:[畅课内部学生 id],
                                     group_ids:[], submission_ids:[], homework_id}；成功返回 {"message":"已成功设定补交作业"}
@@ -129,6 +132,11 @@ MAKE_UP_OK = "已成功设定补交作业"
 async def fetch_enrollments(http: Any, course_id: int) -> list[dict[str, Any]]:
     body = await api(http, "POST", f"/api/course/{int(course_id)}/enrollments", json={"fields": ENROLL_FIELDS})
     return _page(body, "enrollments", "班级成员")[0]
+
+
+async def fetch_makeup_logs(http: Any, homework_id: int) -> list[dict[str, Any]]:
+    body = await api(http, "GET", f"/api/homeworks/{int(homework_id)}/logs", params={"log_type": "make_up_homework"})
+    return _page(body, "logs", "补交记录")[0]
 
 
 async def fetch_submissions(http: Any, homework_id: int) -> list[dict[str, Any]]:
@@ -278,10 +286,32 @@ def normalize_teaching_homework(a: dict[str, Any], now: datetime) -> dict[str, A
 # 这里处理的是“别人”的数据：只留畅课内部编号（补交要用）和姓名（用户点名、卡片显示要用），学号等字段根本不请求；
 # 名单只在内存里（http 的 5 分钟缓存，按用户分开），不落盘。交给模型的只有用户点了名的学生。
 
+def makeup_windows(logs: list[dict[str, Any]]) -> dict[int, datetime]:
+    """补交日志 → {学生编号: 补交截止（北京时间）}。同一个人开过几次，以最后一次操作为准。"""
+    out: dict[int, tuple[str, datetime]] = {}
+    for log in logs:
+        if log.get("log_type", "make_up_homework") != "make_up_homework":
+            continue
+        req = log.get("req_json") if isinstance(log.get("req_json"), dict) else {}
+        data = log.get("data") if isinstance(log.get("data"), dict) else {}
+        closed = to_beijing(req.get("closed_time"))
+        made = str(log.get("created_at") or "")
+        if not closed:
+            continue
+        for sid in {*(req.get("student_ids") or []), *(data.get("student_ids") or [])}:
+            if isinstance(sid, int) and (sid not in out or made >= out[sid][0]):
+                out[sid] = (made, closed)
+    return {sid: closed for sid, (_, closed) in out.items()}
+
+
 def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, Any]],
-                 deadline: datetime | None = None) -> list[dict[str, Any]]:
+                 deadline: datetime | None = None, makeup: dict[int, datetime] | None = None,
+                 now: datetime | None = None) -> list[dict[str, Any]]:
     """全班学生 + 交没交。老师 / 助教不算；同一个学生交过多次取最新一次。
-    status：已交 / 补交（交了，但在截止之后）/ 未交。
+    status：已交 / 补交（交了，但在截止之后）/ 要求补交（没交，补交还没到期）/ 未交。
+
+    “要求补交”= 没交 + 补交日志里这个人最后一次补交的截止时间还没到（makeup_windows）。2026-11-26 晚上：
+    11-23 开的两批补交 11-26 白天到期，页面上那批人不再是“要求补交”；当晚开的 8 人（到 11-28）+ 当天早些开的 2 人 = 页面 10 人。
 
     “补交”= 截止（作业的 end_time）之后提交的：2026-11-26 真实作业（截止 11-22 23:59）已交 154 条里截止后 20 条，
     等于页面筛选“补交”的 20 人（截图里提交时间全在 11.23 之后）；is_resubmitted=true 只有 7 条，对不上。
@@ -289,8 +319,7 @@ def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, 
 
     提交名单里 marked_submitted=false 的不算交了：两次真实作业里 true 的条数都正好等于学校自己的 submitted_count。
     这些 false 记录有附件、提交时间在截止前，像是“传了附件没正式提交”，含义没核实。
-    页面筛选“要求补交”（开了补交、还没交）**不是**看它：2026-11-26 给 8 人开补交后，页面“要求补交”变成 10 人，
-    提交名单里 false 仍是 3 条、也没有这 8 人的记录——“要求补交”来自别的接口，还没抓到。"""
+    “要求补交”**不是**看它：给 8 人开补交后，页面“要求补交”10 人，提交名单里 false 仍是 3 条、也没有这 8 人的记录。"""
     latest: dict[int, dict[str, Any]] = {}
     for s in submissions:
         sid = (s.get("created_by") or {}).get("id") if isinstance(s.get("created_by"), dict) else None
@@ -306,8 +335,11 @@ def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, 
         submitted = sub is not None and sub.get("marked_submitted") is not False
         at = to_beijing(sub.get("created_at")) if submitted else None
         late = bool(at and deadline and at > deadline)
+        until = (makeup or {}).get(uid)
+        requested = not submitted and until is not None and now is not None and until > now
         out.append({"id": uid, "name": name, "submitted": submitted,
-                    "status": ("补交" if late else "已交") if submitted else "未交",
+                    "status": ("补交" if late else "已交") if submitted else "要求补交" if requested else "未交",
+                    "makeupUntil": until.strftime("%Y-%m-%d %H:%M") if requested else None,
                     "submittedAt": at.strftime("%Y-%m-%d %H:%M") if at else None,
                     "score": sub.get("instructor_score") if submitted else None})
     return out
@@ -396,7 +428,8 @@ async def teaching_homework(load_courses, load_homework, course: str, homework: 
 
 
 # 已交 = 交了的都算（含截止后交的“补交”）
-ROSTER_FILTER = {"未交": lambda r: not r["submitted"],
+# 未交 = 没交的都算（含“要求补交”）
+ROSTER_FILTER = {"未交": lambda r: not r["submitted"], "要求补交": lambda r: r["status"] == "要求补交",
                  "已交": lambda r: r["submitted"], "补交": lambda r: r["status"] == "补交", "全部": lambda r: True}
 
 
@@ -406,17 +439,18 @@ async def roster_report(load_courses, load_homework, load_roster, *, course: str
     状态见 build_roster（“打回重做”没核实，不分）。"""
     c, hw = await teaching_homework(load_courses, load_homework, course, homework, now, "看全班的提交名单")
     end = to_beijing(hw.get("deadline") or hw.get("end_time"))
-    roster = await load_roster(c["id"], hw["id"], end)
+    roster = await load_roster(c["id"], hw["id"], end, now)
     rows = [r for r in roster if ROSTER_FILTER[status](r)]
     return {
         "course": c["name"], "homework": str(hw.get("title") or ""),
         "deadline": end.strftime("%Y-%m-%d %H:%M") if end else None,
         "counts": {"students": len(roster), "submitted": sum(r["submitted"] for r in roster),
                    "unsubmitted": sum(not r["submitted"] for r in roster),
+                   "makeupRequested": sum(r["status"] == "要求补交" for r in roster),
                    "late": sum(r["status"] == "补交" for r in roster)},
         "status": status,
-        "students": [{"name": r["name"], "status": r["status"], **({"submittedAt": r["submittedAt"]} if r["submitted"] else {})}
-                     for r in rows],
+        "students": [{"name": r["name"], "status": r["status"], **({"submittedAt": r["submittedAt"]} if r["submitted"] else {}),
+                      **({"makeupUntil": r["makeupUntil"]} if r["makeupUntil"] else {})} for r in rows],
         "url": f"{LMS}/course/{c['id']}/learning-activity",
     }
 
@@ -429,7 +463,7 @@ async def makeup_preview(load_courses, load_homework, load_roster, *, course: st
     if wanted and wanted <= now:
         raise CampusError("BAD_DATE", f"补交截止时间 {wanted:%Y-%m-%d %H:%M} 已经过了")
     end = to_beijing(hw.get("deadline") or hw.get("end_time"))
-    roster = await load_roster(c["id"], hw["id"], end)
+    roster = await load_roster(c["id"], hw["id"], end, now)
     candidates, selected, missing = match_students(roster, students)
     if not candidates:
         raise CampusError("NOT_FOUND", f"{c['name']}的学生名单里没有{'、'.join(missing) or '这个人'}，请核对姓名")

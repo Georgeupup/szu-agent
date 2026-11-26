@@ -475,7 +475,17 @@ async def _check_lms_roster(http: Any, course_id: int, homework: list[dict[str, 
             out(f"\n  作业 {n}：✗ {exc.code}: {exc.message}")
             continue
         end = lms.to_beijing(hw.get("deadline") or hw.get("end_time"))
-        roster = lms.build_roster(mine, subs, end)
+        now = lms.datetime.now(lms.CST).replace(tzinfo=None)
+        try:
+            body = await lms.api(http, "GET", f"/api/homeworks/{int(hw['id'])}/logs", params={"log_type": "make_up_homework"})
+            logs = lms._page(body, "logs", "补交记录")[0]
+            windows = lms.makeup_windows(logs)
+            out(f"\n  作业 {n} 补交记录：顶层 {sorted(body)}，{len(logs)} 条，涉及 {len(windows)} 人，"
+                f"其中补交还没到期 {sum(t > now for t in windows.values())} 人")
+        except CampusError as exc:
+            out(f"\n  作业 {n} 补交记录：✗ {exc.code}: {exc.message}")
+            windows = {}
+        roster = lms.build_roster(mine, subs, end, windows, now)
         submitters = {(s.get("created_by") or {}).get("id") for s in subs}
         times = {k: f"{t:%m-%d %H:%M}" for k, v in hw.items() if isinstance(v, str) and re.match(r"\d{4}-\d\d-\d\dT", v)
                  and (t := lms.to_beijing(v))}

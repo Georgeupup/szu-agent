@@ -634,7 +634,8 @@ function makeupChooser(action) {
   const sel = new Set(p.selected || []);
   return `<div class="choice-label">选择学生（可多选）</div><div class="book-pick makeup-students" role="group" aria-label="学生">${
     p.students.map((s) => {
-      const sub = s.submitted ? `${esc(s.status || "已交")} ${esc(s.submittedAt || "")}` : esc(s.status || "未交");
+      const sub = s.submitted ? `${esc(s.status || "已交")} ${esc(s.submittedAt || "")}`
+        : `${esc(s.status || "未交")}${s.makeupUntil ? `（补交至 ${esc(s.makeupUntil)}）` : ""}`;
       return `<button type="button" data-id="${s.id}" aria-pressed="${sel.has(s.id)}" class="${sel.has(s.id) ? "on" : ""}">
         <span class="bp-title">${esc(s.name)}</span><span class="bp-sub">${sub}</span></button>`;
     }).join("")}</div>

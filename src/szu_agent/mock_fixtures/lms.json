@@ -575,5 +575,29 @@
     "attachments_size": 1048576
    }
   ]
+ },
+ "makeupLogs": {
+  "21": [
+   {
+    "id": 3300001,
+    "log_type": "make_up_homework",
+    "target_id": 21,
+    "created_at": "2026-11-17T02:00:00Z",
+    "req_json": {
+     "closed_time": "2026-11-20T15:59:00Z",
+     "group_ids": [],
+     "homework_id": 21,
+     "student_ids": [
+      150004
+     ]
+    },
+    "data": {
+     "comment": "实验3",
+     "student_ids": [
+      150004
+     ]
+    }
+   }
+  ]
  }
 }

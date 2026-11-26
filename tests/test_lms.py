@@ -84,10 +84,22 @@ SUBMISSIONS = [
 ]
 
 
-def lms_server(seen, *, sso_ok=True):
+# 2026-11-26 抓包（补交日志）的结构：一条过期的（11-17 到期）、一条到 11-20 的；姓名、编号是假的
+MAKEUP_LOGS = [
+    {"id": 3300101, "log_type": "make_up_homework", "target_id": 21, "created_at": "2026-11-15T03:52:42Z",
+     "req_json": {"closed_time": "2026-11-17T03:52:00Z", "group_ids": [], "homework_id": 21, "student_ids": [152002, 152004]},
+     "data": {"comment": "实验3"}, "students": ["林二", "黄小明"], "user_name": "某助教"},
+    {"id": 3300102, "log_type": "make_up_homework", "target_id": 21, "created_at": "2026-11-16T07:30:09Z",
+     "req_json": {"closed_time": "2026-11-20T07:29:00Z", "group_ids": [], "homework_id": 21, "student_ids": [152004]},
+     "data": {"comment": "实验3", "student_ids": [152004]}, "students": ["黄小明"], "user_name": "某助教"},
+]
+
+
+def lms_server(seen, *, sso_ok=True, record_logs=True):
     """未登录时接口 302 去 identity（Keycloak）→ authserver；带 CASTGC 时 authserver 签 ticket 一路跳回畅课。
-    开补交不会改变提交名单（2026-11-26 实测）。"""
+    开补交不会改变提交名单（2026-11-26 实测），而是在补交日志里多一条（record_logs=False 模拟没记上）。"""
     subs = [dict(x) for x in SUBMISSIONS]
+    logs = [dict(x) for x in MAKEUP_LOGS]
 
     def handler(req: httpx.Request):
         url = req.url
@@ -107,7 +119,14 @@ def lms_server(seen, *, sso_ok=True):
                 return httpx.Response(200, json={"enrollments": ENROLLMENTS})
             if url.path == "/api/homework/21/student-submissions":
                 return httpx.Response(200, json={"submissions": subs})
+            if url.path == "/api/homeworks/21/logs" and url.params.get("log_type") == "make_up_homework":
+                return httpx.Response(200, json={"logs": logs})
             if url.path.endswith("/make-up-homework") and req.method == "PUT":
+                body = json.loads(req.content)
+                if record_logs:
+                    logs.append({"id": 3300000 + len(logs), "log_type": "make_up_homework", "target_id": body["homework_id"],
+                                 "created_at": "2026-11-18T13:00:00Z", "req_json": body, "students": ["（姓名）"],
+                                 "data": {"comment": "实验3", "student_ids": body["student_ids"]}, "user_name": "某助教"})
                 return httpx.Response(200, json={"message": "\u5df2\u6210\u529f\u8bbe\u5b9a\u8865\u4ea4\u4f5c\u4e1a"})
             if url.path.endswith("/homework-activities"):
                 cid = int(url.path.split("/")[3])
@@ -371,8 +390,12 @@ async def test_homework_roster_unsubmitted(tmp_path, at_nov18):
     seen = []
     svc = real(tmp_path, seen)
     r = await svc.lms_homework_roster("大学计算机", "实验3")
-    assert r["counts"] == {"students": 5, "submitted": 2, "unsubmitted": 3, "late": 0}
-    assert r["students"] == [{"name": "林二", "status": "未交"}, {"name": "黄小明", "status": "未交"}, {"name": "黄明", "status": "未交"}]
+    assert r["counts"] == {"students": 5, "submitted": 2, "unsubmitted": 3, "makeupRequested": 1, "late": 0}
+    # 林二的补交 11-17 已过期 → 未交；第二个黄小明开到 11-20 → 要求补交
+    assert r["students"] == [{"name": "林二", "status": "未交"},
+                             {"name": "黄小明", "status": "要求补交", "makeupUntil": "2026-11-20 15:29"},
+                             {"name": "黄明", "status": "未交"}]
+    assert "某助教" not in json.dumps(r, ensure_ascii=False)  # 日志里的操作人姓名不取
     done = await svc.lms_homework_roster("大学计算机", "实验3", "已交")
     assert done["students"] == [{"name": "陈一", "status": "已交", "submittedAt": "2026-11-22 09:00"},
                                 {"name": "黄小明", "status": "已交", "submittedAt": "2026-11-21 16:00"}]
@@ -401,9 +424,24 @@ def test_marked_submitted_false_is_not_submitted():
     assert roster[152001]["status"] == "已交" and roster[152004]["status"] == "未交"
 
 
-async def test_makeup_submit_returns_school_message(tmp_path, at_nov18):
+def test_makeup_windows_latest_operation_wins():
+    logs = MAKEUP_LOGS + [{"log_type": "make_up_homework", "created_at": "2026-11-17T00:00:00Z",
+                           "req_json": {"closed_time": "2026-11-19T00:00:00Z", "student_ids": [152004]}},
+                          {"log_type": "something_else", "created_at": "2026-11-18T00:00:00Z",
+                           "req_json": {"closed_time": "2030-01-01T00:00:00Z", "student_ids": [152004]}}]
+    w = lms.makeup_windows(logs)
+    assert w == {152002: datetime(2026, 11, 17, 11, 52), 152004: datetime(2026, 11, 19, 8, 0)}
+
+
+async def test_makeup_verified_by_makeup_logs(tmp_path, at_nov18):
     svc = real(tmp_path, [])
-    assert await svc.lms_makeup_submit(21, [152002], "2026-11-28 23:59") == {"message": "已成功设定补交作业"}
+    assert await svc.lms_makeup_submit(21, [152002], "2026-11-28 23:59") == {"message": "已成功设定补交作业", "unverifiedIds": []}
+    r = await svc.lms_homework_roster("大学计算机", "实验3", "要求补交")
+    assert [(x["name"], x["makeupUntil"]) for x in r["students"]] == [("林二", "2026-11-28 23:59"), ("黄小明", "2026-11-20 15:29")]
+    store = SessionStore(tmp_path / "s2.json")
+    mock_login(store)
+    quiet = RealCampus(CampusHttp(store, transport=lms_server([], record_logs=False)))
+    assert (await quiet.lms_makeup_submit(21, [152005], "2026-11-28 23:59"))["unverifiedIds"] == [152005]
 
 
 def test_late_submission_is_buke():

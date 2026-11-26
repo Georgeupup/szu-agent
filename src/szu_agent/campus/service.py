@@ -441,12 +441,14 @@ class RealCampus:
         return await lms.homework_report(lambda: lms.fetch_courses(self.http), lambda cid: lms.fetch_homework(self.http, cid),
                                          course=course, term=term, pending_only=pending_only, now=beijing_now())
 
-    async def _lms_roster(self, cid: int, hid: int, deadline: datetime | None = None) -> list[dict[str, Any]]:
-        """名单 = 班级成员里的学生 + 这次作业的提交名单（2026-11-26 抓包）。"""
+    async def _lms_roster(self, cid: int, hid: int, deadline: datetime | None = None,
+                          now: datetime | None = None) -> list[dict[str, Any]]:
+        """名单 = 班级成员里的学生 + 这次作业的提交名单 + 补交日志（2026-11-26 抓包）。"""
         from . import lms
 
-        enrolled, subs = await asyncio.gather(lms.fetch_enrollments(self.http, cid), lms.fetch_submissions(self.http, hid))
-        return lms.build_roster(enrolled, subs, deadline)
+        enrolled, subs, logs = await asyncio.gather(lms.fetch_enrollments(self.http, cid), lms.fetch_submissions(self.http, hid),
+                                                    lms.fetch_makeup_logs(self.http, hid))
+        return lms.build_roster(enrolled, subs, deadline, lms.makeup_windows(logs), now)
 
     async def lms_homework_roster(self, course: str, homework: str, status: str = "未交") -> dict[str, Any]:
         from . import lms
@@ -469,8 +471,10 @@ class RealCampus:
         from . import lms
 
         message = await lms.make_up_homework(self.http, homework_id, student_ids, lms.parse_deadline(deadline))
-        # 提交名单里看不出谁开了补交（2026-11-26 实测，见 lms.build_roster），没法重读核实，以返回的提示为准
-        return {"message": message}
+        # 核实：补交日志里这些人最后一次补交的截止时间 = 刚才设的（日志是这次操作自己写的）
+        want = lms.parse_deadline(deadline)
+        windows = lms.makeup_windows(await lms.fetch_makeup_logs(self.http, homework_id))
+        return {"message": message, "unverifiedIds": [i for i in student_ids if windows.get(i) != want]}
 
     # ------------------------------------------------------------ 研究生成绩（2026-11-17 抓包 + 真实账号自检）
 

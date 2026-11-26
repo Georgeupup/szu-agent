@@ -435,8 +435,9 @@ class MockCampus:
         async def load_hw(cid: int) -> list[dict[str, Any]]:
             return data["homework"].get(str(cid), [])
 
-        async def roster(cid: int, hid: int, deadline: datetime | None = None) -> list[dict[str, Any]]:
-            return lms.build_roster(data["enrollments"].get(str(cid), []), data["submissions"].get(str(hid), []), deadline)
+        async def roster(cid: int, hid: int, deadline: datetime | None = None, now: datetime | None = None) -> list[dict[str, Any]]:
+            return lms.build_roster(data["enrollments"].get(str(cid), []), data["submissions"].get(str(hid), []), deadline,
+                                    lms.makeup_windows(data.get("makeupLogs", {}).get(str(hid), [])), now)
         return load, load_hw, roster, datetime.combine(mock_today(), beijing_now().time())
 
     async def lms_homework_roster(self, course: str, homework: str, status: str = "未交") -> dict[str, Any]:
@@ -460,7 +461,7 @@ class MockCampus:
         lms.parse_deadline(deadline)
         if not student_ids:
             raise CampusError("BAD_ARGUMENT", "没有选要补交的学生")
-        return {"message": lms.MAKE_UP_OK}
+        return {"message": lms.MAKE_UP_OK, "unverifiedIds": []}
 
     # 体育预约
     async def sports_campuses(self) -> dict[str, Any]:
