@@ -526,8 +526,21 @@ function confirmRows(action) {
   return [["校区", p.campus], ["项目", p.venue], ["方式", p.mode], ["场地", p.field], ["日期", p.date], ["时段", slot.label], ["剩余", slot.remaining]]
     .filter(([, v]) => v != null && v !== "");
 }
+// 这一版页面认识的确认操作。服务端更新后新增的写操作，旧页面不能套用别的卡片（曾经把补交显示成“确认预约 + 付款”）
+const KNOWN_CONFIRMS = new Set(["sports_reserve_confirm", "sports_cancel_confirm", "booth_reserve_confirm", "booth_cancel_confirm",
+  "library_prebook_confirm", "library_prebook_cancel_confirm", "library_renew_confirm", "lms_makeup_confirm"]);
+function addStaleConfirm() {
+  const card = el("div", "confirm");
+  card.innerHTML = `
+    <div class="confirm-head"><svg width="20" height="20"><use href="#lychee"/></svg>页面需要刷新</div>
+    <p class="note">这个操作是新版本加的，当前页面显示不了它的内容。刷新后会重新显示这张确认卡片（确认时限 10 分钟，过期了再说一遍就行）。</p>
+    <div class="actions"><button class="btn primary">刷新页面</button></div>`;
+  card.querySelector("button").addEventListener("click", () => location.reload());
+  log.append(card);
+}
 function addConfirm(payload) {
   for (const action of payload.actions || []) {
+    if (!KNOWN_CONFIRMS.has(action.tool)) { addStaleConfirm(); continue; }
     const isCancel = action.tool === "sports_cancel_confirm" || action.tool === "booth_cancel_confirm";
     const isBooth = action.tool === "booth_reserve_confirm";
     const isPrebook = action.tool === "library_prebook_confirm";
@@ -621,7 +634,7 @@ function makeupChooser(action) {
   const sel = new Set(p.selected || []);
   return `<div class="choice-label">选择学生（可多选）</div><div class="book-pick makeup-students" role="group" aria-label="学生">${
     p.students.map((s) => {
-      const sub = s.submitted ? `已交 ${esc(s.submittedAt || "")}` : esc(s.status || "未交");
+      const sub = s.submitted ? `${esc(s.status || "已交")} ${esc(s.submittedAt || "")}` : esc(s.status || "未交");
       return `<button type="button" data-id="${s.id}" aria-pressed="${sel.has(s.id)}" class="${sel.has(s.id) ? "on" : ""}">
         <span class="bp-title">${esc(s.name)}</span><span class="bp-sub">${sub}</span></button>`;
     }).join("")}</div>

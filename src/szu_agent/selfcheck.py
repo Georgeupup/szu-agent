@@ -474,9 +474,9 @@ async def _check_lms_roster(http: Any, course_id: int, homework: list[dict[str, 
         except CampusError as exc:  # 一次作业读不了不影响其他几次
             out(f"\n  作业 {n}：✗ {exc.code}: {exc.message}")
             continue
-        roster = lms.build_roster(mine, subs)
-        submitters = {(s.get("created_by") or {}).get("id") for s in subs}
         end = lms.to_beijing(hw.get("deadline") or hw.get("end_time"))
+        roster = lms.build_roster(mine, subs, end)
+        submitters = {(s.get("created_by") or {}).get("id") for s in subs}
         times = {k: f"{t:%m-%d %H:%M}" for k, v in hw.items() if isinstance(v, str) and re.match(r"\d{4}-\d\d-\d\dT", v)
                  and (t := lms.to_beijing(v))}
         out(f"\n  作业 {n}：时间字段 {times}")

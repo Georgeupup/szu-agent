@@ -278,8 +278,14 @@ def normalize_teaching_homework(a: dict[str, Any], now: datetime) -> dict[str, A
 # 这里处理的是“别人”的数据：只留畅课内部编号（补交要用）和姓名（用户点名、卡片显示要用），学号等字段根本不请求；
 # 名单只在内存里（http 的 5 分钟缓存，按用户分开），不落盘。交给模型的只有用户点了名的学生。
 
-def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, Any]],
+                 deadline: datetime | None = None) -> list[dict[str, Any]]:
     """全班学生 + 交没交。老师 / 助教不算；同一个学生交过多次取最新一次。
+    status：已交 / 补交（交了，但在截止之后）/ 要求补交 / 未交。
+
+    “补交”= 截止（作业的 end_time）之后提交的：2026-11-26 真实作业（截止 11-22 23:59）已交 154 条里截止后 20 条，
+    等于页面筛选“补交”的 20 人（截图里提交时间全在 11.23 之后）；is_resubmitted=true 只有 7 条，对不上。
+    “打回重做”（is_redo？）没有真实例子对照，不分。
 
     提交名单里 marked_submitted=false 的不算交了：2026-11-26 真实作业里 161 条记录中 157 条为 true，正好等于学校自己的
     submitted_count=157；剩下 4 条和页面筛选“要求补交”的 4 人对上——开了补交、学生还没交时会有一条占位记录。"""
@@ -297,8 +303,9 @@ def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, 
         sub = latest.get(uid)
         submitted = sub is not None and sub.get("marked_submitted") is not False
         at = to_beijing(sub.get("created_at")) if submitted else None
+        late = bool(at and deadline and at > deadline)
         out.append({"id": uid, "name": name, "submitted": submitted,
-                    "status": "已交" if submitted else "要求补交" if sub is not None else "未交",
+                    "status": ("补交" if late else "已交") if submitted else "要求补交" if sub is not None else "未交",
                     "submittedAt": at.strftime("%Y-%m-%d %H:%M") if at else None,
                     "score": sub.get("instructor_score") if submitted else None})
     return out
@@ -387,24 +394,26 @@ async def teaching_homework(load_courses, load_homework, course: str, homework: 
 
 
 # 未交 = 没交的都算（含已经开了补交、还没交的“要求补交”）
+# 已交 = 交了的都算（含截止后交的“补交”）
 ROSTER_FILTER = {"未交": lambda r: not r["submitted"], "要求补交": lambda r: r["status"] == "要求补交",
-                 "已交": lambda r: r["submitted"], "全部": lambda r: True}
+                 "已交": lambda r: r["submitted"], "补交": lambda r: r["status"] == "补交", "全部": lambda r: True}
 
 
 async def roster_report(load_courses, load_homework, load_roster, *, course: str, homework: str,
                         status: str, now: datetime) -> dict[str, Any]:
     """助教看某次作业的名单：未交 = 班级成员里的学生减去提交名单里的人；已交带提交时间。只有姓名，不带学号。
-    “要求补交”（开了补交还没交）已核实；页面筛选里的“补交 / 打回重做”对应哪些字段还没核实，这里不分。"""
+    状态见 build_roster（“打回重做”没核实，不分）。"""
     c, hw = await teaching_homework(load_courses, load_homework, course, homework, now, "看全班的提交名单")
-    roster = await load_roster(c["id"], hw["id"])
-    rows = [r for r in roster if ROSTER_FILTER[status](r)]
     end = to_beijing(hw.get("deadline") or hw.get("end_time"))
+    roster = await load_roster(c["id"], hw["id"], end)
+    rows = [r for r in roster if ROSTER_FILTER[status](r)]
     return {
         "course": c["name"], "homework": str(hw.get("title") or ""),
         "deadline": end.strftime("%Y-%m-%d %H:%M") if end else None,
         "counts": {"students": len(roster), "submitted": sum(r["submitted"] for r in roster),
                    "unsubmitted": sum(not r["submitted"] for r in roster),
-                   "makeupRequested": sum(r["status"] == "要求补交" for r in roster)},
+                   "makeupRequested": sum(r["status"] == "要求补交" for r in roster),
+                   "late": sum(r["status"] == "补交" for r in roster)},
         "status": status,
         "students": [{"name": r["name"], "status": r["status"], **({"submittedAt": r["submittedAt"]} if r["submitted"] else {})}
                      for r in rows],
@@ -419,7 +428,8 @@ async def makeup_preview(load_courses, load_homework, load_roster, *, course: st
     wanted = parse_deadline(deadline)
     if wanted and wanted <= now:
         raise CampusError("BAD_DATE", f"补交截止时间 {wanted:%Y-%m-%d %H:%M} 已经过了")
-    roster = await load_roster(c["id"], hw["id"])
+    end = to_beijing(hw.get("deadline") or hw.get("end_time"))
+    roster = await load_roster(c["id"], hw["id"], end)
     candidates, selected, missing = match_students(roster, students)
     if not candidates:
         raise CampusError("NOT_FOUND", f"{c['name']}的学生名单里没有{'、'.join(missing) or '这个人'}，请核对姓名")

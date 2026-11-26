@@ -841,13 +841,13 @@ def create_server(campus: Any = None) -> FastMCP:
     async def lms_homework_roster(
         course: Annotated[str, Field(description="用户当老师或助教的课程名的一部分，如“大学计算机”")],
         homework: Annotated[str, Field(description="作业标题的一部分，如“实验3”")],
-        status: Annotated[Literal["未交", "要求补交", "已交", "全部"], Field(
-            description="要哪些人：未交（默认，含已开补交还没交的）/ 要求补交（已开补交、还没交）/ 已交 / 全部")] = "未交",
+        status: Annotated[Literal["未交", "要求补交", "已交", "补交", "全部"], Field(
+            description="要哪些人：未交（默认，含已开补交还没交的）/ 要求补交（已开补交、还没交）/ 已交（含补交）/ 补交（截止后才交的）/ 全部")] = "未交",
     ) -> dict[str, Any]:
         """助教 / 老师看某次畅课作业的学生名单：谁没交、谁交了（带提交时间）。只能用于用户当老师或助教的课（role=teaching）。
         用于“实验3 还有谁没交”“哪些人交了”“开了补交的人交了没有”。只有姓名（同名的会出现两次），counts 是全班人数。
-        每人的 status：已交 / 未交 / 要求补交（已经开了补交、还没交）。
-        页面上的“补交（截止后交的）/ 打回重做”还没接入：用户问这些就如实说，给 url 让他在网页上筛。
+        每人的 status：已交 / 补交（截止后才交的）/ 要求补交（已经开了补交、还没交）/ 未交。
+        页面上的“打回重做”还没接入：用户问这个就如实说，给 url 让他在网页上筛。
         要给没交的人开补交，用 lms_makeup_preview。"""
         return await call(svc.lms_homework_roster(course, homework, status))
 

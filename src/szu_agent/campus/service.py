@@ -441,12 +441,12 @@ class RealCampus:
         return await lms.homework_report(lambda: lms.fetch_courses(self.http), lambda cid: lms.fetch_homework(self.http, cid),
                                          course=course, term=term, pending_only=pending_only, now=beijing_now())
 
-    async def _lms_roster(self, cid: int, hid: int) -> list[dict[str, Any]]:
+    async def _lms_roster(self, cid: int, hid: int, deadline: datetime | None = None) -> list[dict[str, Any]]:
         """名单 = 班级成员里的学生 + 这次作业的提交名单（2026-11-26 抓包）。"""
         from . import lms
 
         enrolled, subs = await asyncio.gather(lms.fetch_enrollments(self.http, cid), lms.fetch_submissions(self.http, hid))
-        return lms.build_roster(enrolled, subs)
+        return lms.build_roster(enrolled, subs, deadline)
 
     async def lms_homework_roster(self, course: str, homework: str, status: str = "未交") -> dict[str, Any]:
         from . import lms

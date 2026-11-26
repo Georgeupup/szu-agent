@@ -374,7 +374,7 @@ async def test_homework_roster_unsubmitted(tmp_path, at_nov18):
     seen = []
     svc = real(tmp_path, seen)
     r = await svc.lms_homework_roster("大学计算机", "实验3")
-    assert r["counts"] == {"students": 5, "submitted": 2, "unsubmitted": 3, "makeupRequested": 0}
+    assert r["counts"] == {"students": 5, "submitted": 2, "unsubmitted": 3, "makeupRequested": 0, "late": 0}
     assert r["students"] == [{"name": "林二", "status": "未交"}, {"name": "黄小明", "status": "未交"}, {"name": "黄明", "status": "未交"}]
     done = await svc.lms_homework_roster("大学计算机", "实验3", "已交")
     assert done["students"] == [{"name": "陈一", "status": "已交", "submittedAt": "2026-11-22 09:00"},
@@ -413,3 +413,17 @@ async def test_makeup_verified_by_rereading_roster(tmp_path, at_nov18):
     mock_login(store)
     quiet = RealCampus(CampusHttp(store, transport=lms_server(seen, makeup_records=False)))
     assert (await quiet.lms_makeup_submit(21, [152004], "2026-11-28 23:59"))["unverifiedIds"] == [152004]
+
+
+def test_late_submission_is_buke():
+    """2026-11-26 真实作业：截止后交的 20 条 = 页面筛选“补交”20 人（is_resubmitted 只有 7 条，对不上）。"""
+    deadline = datetime(2026, 11, 22, 23, 59)
+    subs = [{"id": 1, "created_by": {"id": 152001}, "created_at": "2026-11-22T15:59:30Z", "marked_submitted": True, "is_resubmitted": False},
+            {"id": 2, "created_by": {"id": 152002}, "created_at": "2026-11-22T15:58:00Z", "marked_submitted": True, "is_resubmitted": True},
+            {"id": 3, "created_by": {"id": 152003}, "created_at": "2026-11-26T03:00:00Z", "marked_submitted": False}]
+    status = {r["id"]: r["status"] for r in lms.build_roster(ENROLLMENTS, subs, deadline)}
+    assert status == {152001: "补交", 152002: "已交", 152003: "要求补交", 152004: "未交", 152005: "未交"}  # 晚 30 秒也算补交
+    assert {r["id"]: r["status"] for r in lms.build_roster(ENROLLMENTS, subs)}[152001] == "已交"  # 不知道截止时间就不分
+    roster = lms.build_roster(ENROLLMENTS, subs, deadline)
+    assert [r["id"] for r in roster if lms.ROSTER_FILTER["已交"](r)] == [152001, 152002]  # 已交含补交
+    assert [r["id"] for r in roster if lms.ROSTER_FILTER["补交"](r)] == [152001]

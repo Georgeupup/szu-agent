@@ -379,7 +379,7 @@ def confirm_text(action: dict[str, Any]) -> str:
     elif tool == "lms_makeup_confirm" and p.get("students"):
         sel = set(p.get("selected") or [])
         for n, st in enumerate(p["students"], 1):
-            lines.append(f"  {n}. {st.get('name')}（{'已交' if st.get('submitted') else st.get('status') or '未交'}）" + ("（已选）" if st["id"] in sel else ""))
+            lines.append(f"  {n}. {st.get('name')}（{st.get('status') or ('已交' if st.get('submitted') else '未交')}）" + ("（已选）" if st["id"] in sel else ""))
         reply = ("回复「确认」给已选的学生开补交，或「确认 1,2」换选择；要改截止时间就直接告诉我；回复「取消」放弃。" if sel
                  else "回复「确认 序号」选学生（多个用逗号隔开）；要改截止时间就直接告诉我；回复「取消」放弃。")
     elif tool == "booth_reserve_confirm" and p.get("freeSlots"):

@@ -127,3 +127,4 @@ assert "张三" not in json.dumps(data, ensure_ascii=False)   # 购电人姓名�
 - 拆成 `*_preview`（只预览、签发一次性令牌）和 `*_confirm`（只接受令牌）两个工具
 - `*_confirm` 用 `WRITE` 注解
 - 把 `*_confirm` 加进 `agent/graph.py` 的 `SENSITIVE_TOOLS`，图会在执行前强制暂停等用户确认
+- 把 `*_confirm` 加进 `web/static/app.js` 的 `KNOWN_CONFIRMS`，并在 `confirmRows` / `addConfirm` 里写它的卡片；不在集合里的确认操作只显示“页面需要刷新”（部署前打开的旧页面也是这样，不会套用别的卡片）

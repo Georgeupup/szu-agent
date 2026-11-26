@@ -435,8 +435,8 @@ class MockCampus:
         async def load_hw(cid: int) -> list[dict[str, Any]]:
             return data["homework"].get(str(cid), [])
 
-        async def roster(cid: int, hid: int) -> list[dict[str, Any]]:
-            return lms.build_roster(data["enrollments"].get(str(cid), []), data["submissions"].get(str(hid), []))
+        async def roster(cid: int, hid: int, deadline: datetime | None = None) -> list[dict[str, Any]]:
+            return lms.build_roster(data["enrollments"].get(str(cid), []), data["submissions"].get(str(hid), []), deadline)
         return load, load_hw, roster, datetime.combine(mock_today(), beijing_now().time())
 
     async def lms_homework_roster(self, course: str, homework: str, status: str = "未交") -> dict[str, Any]:
