@@ -460,7 +460,7 @@ class MockCampus:
         lms.parse_deadline(deadline)
         if not student_ids:
             raise CampusError("BAD_ARGUMENT", "没有选要补交的学生")
-        return {"message": lms.MAKE_UP_OK, "unverifiedIds": []}
+        return {"message": lms.MAKE_UP_OK}
 
     # 体育预约
     async def sports_campuses(self) -> dict[str, Any]:

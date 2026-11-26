@@ -84,9 +84,9 @@ SUBMISSIONS = [
 ]
 
 
-def lms_server(seen, *, sso_ok=True, makeup_records=True):
+def lms_server(seen, *, sso_ok=True):
     """未登录时接口 302 去 identity（Keycloak）→ authserver；带 CASTGC 时 authserver 签 ticket 一路跳回畅课。
-    开补交后，没交的学生在提交名单里多一条 marked_submitted=false 的占位记录（makeup_records=False 模拟没出现）。"""
+    开补交不会改变提交名单（2026-11-26 实测）。"""
     subs = [dict(x) for x in SUBMISSIONS]
 
     def handler(req: httpx.Request):
@@ -108,9 +108,6 @@ def lms_server(seen, *, sso_ok=True, makeup_records=True):
             if url.path == "/api/homework/21/student-submissions":
                 return httpx.Response(200, json={"submissions": subs})
             if url.path.endswith("/make-up-homework") and req.method == "PUT":
-                have = {x["created_by"]["id"] for x in subs}
-                subs.extend({"id": 1, "created_by": {"id": i}, "created_at": "2026-11-26T13:32:15Z", "marked_submitted": False}
-                            for i in json.loads(req.content)["student_ids"] if makeup_records and i not in have)
                 return httpx.Response(200, json={"message": "\u5df2\u6210\u529f\u8bbe\u5b9a\u8865\u4ea4\u4f5c\u4e1a"})
             if url.path.endswith("/homework-activities"):
                 cid = int(url.path.split("/")[3])
@@ -374,7 +371,7 @@ async def test_homework_roster_unsubmitted(tmp_path, at_nov18):
     seen = []
     svc = real(tmp_path, seen)
     r = await svc.lms_homework_roster("大学计算机", "实验3")
-    assert r["counts"] == {"students": 5, "submitted": 2, "unsubmitted": 3, "makeupRequested": 0, "late": 0}
+    assert r["counts"] == {"students": 5, "submitted": 2, "unsubmitted": 3, "late": 0}
     assert r["students"] == [{"name": "林二", "status": "未交"}, {"name": "黄小明", "status": "未交"}, {"name": "黄明", "status": "未交"}]
     done = await svc.lms_homework_roster("大学计算机", "实验3", "已交")
     assert done["students"] == [{"name": "陈一", "status": "已交", "submittedAt": "2026-11-22 09:00"},
@@ -395,24 +392,18 @@ async def test_homework_roster_tool_in_demo(logged_in):
         assert (await call("lms_homework_roster", course="大学计算机", homework="实验3", status="全部"))["data"]["counts"]["students"] == 8
 
 
-def test_marked_submitted_false_is_makeup_requested():
-    """2026-11-26 真实作业：marked_submitted=false 的 4 条 = 页面“要求补交”4 人，学校的 submitted_count 不算它们。"""
-    subs = SUBMISSIONS + [{"id": 9, "created_by": {"id": 152002}, "created_at": "2026-11-26T13:32:15Z", "marked_submitted": False}]
+def test_marked_submitted_false_is_not_submitted():
+    """marked_submitted=false 不算交了（true 的条数 = 学校 submitted_count）。它不是“要求补交”：
+    2026-11-26 给 8 人开补交后页面“要求补交”10 人，提交名单里 false 仍是 3 条。"""
+    subs = SUBMISSIONS + [{"id": 9, "created_by": {"id": 152002}, "created_at": "2026-11-22T15:43:00Z", "marked_submitted": False}]
     roster = {r["id"]: r for r in lms.build_roster(ENROLLMENTS, subs)}
-    assert roster[152002]["status"] == "要求补交" and not roster[152002]["submitted"] and roster[152002]["submittedAt"] is None
+    assert roster[152002]["status"] == "未交" and not roster[152002]["submitted"] and roster[152002]["submittedAt"] is None
     assert roster[152001]["status"] == "已交" and roster[152004]["status"] == "未交"
 
 
-async def test_makeup_verified_by_rereading_roster(tmp_path, at_nov18):
+async def test_makeup_submit_returns_school_message(tmp_path, at_nov18):
     svc = real(tmp_path, [])
-    r = await svc.lms_makeup_submit(21, [152002], "2026-11-28 23:59")
-    assert r["unverifiedIds"] == []
-    assert (await svc.lms_homework_roster("大学计算机", "实验3", "要求补交"))["students"] == [{"name": "林二", "status": "要求补交"}]
-    seen = []
-    store = SessionStore(tmp_path / "s2.json")
-    mock_login(store)
-    quiet = RealCampus(CampusHttp(store, transport=lms_server(seen, makeup_records=False)))
-    assert (await quiet.lms_makeup_submit(21, [152004], "2026-11-28 23:59"))["unverifiedIds"] == [152004]
+    assert await svc.lms_makeup_submit(21, [152002], "2026-11-28 23:59") == {"message": "已成功设定补交作业"}
 
 
 def test_late_submission_is_buke():
@@ -422,7 +413,7 @@ def test_late_submission_is_buke():
             {"id": 2, "created_by": {"id": 152002}, "created_at": "2026-11-22T15:58:00Z", "marked_submitted": True, "is_resubmitted": True},
             {"id": 3, "created_by": {"id": 152003}, "created_at": "2026-11-26T03:00:00Z", "marked_submitted": False}]
     status = {r["id"]: r["status"] for r in lms.build_roster(ENROLLMENTS, subs, deadline)}
-    assert status == {152001: "补交", 152002: "已交", 152003: "要求补交", 152004: "未交", 152005: "未交"}  # 晚 30 秒也算补交
+    assert status == {152001: "补交", 152002: "已交", 152003: "未交", 152004: "未交", 152005: "未交"}  # 晚 30 秒也算补交
     assert {r["id"]: r["status"] for r in lms.build_roster(ENROLLMENTS, subs)}[152001] == "已交"  # 不知道截止时间就不分
     roster = lms.build_roster(ENROLLMENTS, subs, deadline)
     assert [r["id"] for r in roster if lms.ROSTER_FILTER["已交"](r)] == [152001, 152002]  # 已交含补交

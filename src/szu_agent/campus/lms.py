@@ -281,14 +281,16 @@ def normalize_teaching_homework(a: dict[str, Any], now: datetime) -> dict[str, A
 def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, Any]],
                  deadline: datetime | None = None) -> list[dict[str, Any]]:
     """全班学生 + 交没交。老师 / 助教不算；同一个学生交过多次取最新一次。
-    status：已交 / 补交（交了，但在截止之后）/ 要求补交 / 未交。
+    status：已交 / 补交（交了，但在截止之后）/ 未交。
 
     “补交”= 截止（作业的 end_time）之后提交的：2026-11-26 真实作业（截止 11-22 23:59）已交 154 条里截止后 20 条，
     等于页面筛选“补交”的 20 人（截图里提交时间全在 11.23 之后）；is_resubmitted=true 只有 7 条，对不上。
     “打回重做”（is_redo？）没有真实例子对照，不分。
 
-    提交名单里 marked_submitted=false 的不算交了：2026-11-26 真实作业里 161 条记录中 157 条为 true，正好等于学校自己的
-    submitted_count=157；剩下 4 条和页面筛选“要求补交”的 4 人对上——开了补交、学生还没交时会有一条占位记录。"""
+    提交名单里 marked_submitted=false 的不算交了：两次真实作业里 true 的条数都正好等于学校自己的 submitted_count。
+    这些 false 记录有附件、提交时间在截止前，像是“传了附件没正式提交”，含义没核实。
+    页面筛选“要求补交”（开了补交、还没交）**不是**看它：2026-11-26 给 8 人开补交后，页面“要求补交”变成 10 人，
+    提交名单里 false 仍是 3 条、也没有这 8 人的记录——“要求补交”来自别的接口，还没抓到。"""
     latest: dict[int, dict[str, Any]] = {}
     for s in submissions:
         sid = (s.get("created_by") or {}).get("id") if isinstance(s.get("created_by"), dict) else None
@@ -305,7 +307,7 @@ def build_roster(enrollments: list[dict[str, Any]], submissions: list[dict[str, 
         at = to_beijing(sub.get("created_at")) if submitted else None
         late = bool(at and deadline and at > deadline)
         out.append({"id": uid, "name": name, "submitted": submitted,
-                    "status": ("补交" if late else "已交") if submitted else "要求补交" if sub is not None else "未交",
+                    "status": ("补交" if late else "已交") if submitted else "未交",
                     "submittedAt": at.strftime("%Y-%m-%d %H:%M") if at else None,
                     "score": sub.get("instructor_score") if submitted else None})
     return out
@@ -393,9 +395,8 @@ async def teaching_homework(load_courses, load_homework, course: str, homework: 
     return c, find_homework(await load_homework(c["id"]), homework)
 
 
-# 未交 = 没交的都算（含已经开了补交、还没交的“要求补交”）
 # 已交 = 交了的都算（含截止后交的“补交”）
-ROSTER_FILTER = {"未交": lambda r: not r["submitted"], "要求补交": lambda r: r["status"] == "要求补交",
+ROSTER_FILTER = {"未交": lambda r: not r["submitted"],
                  "已交": lambda r: r["submitted"], "补交": lambda r: r["status"] == "补交", "全部": lambda r: True}
 
 
@@ -412,7 +413,6 @@ async def roster_report(load_courses, load_homework, load_roster, *, course: str
         "deadline": end.strftime("%Y-%m-%d %H:%M") if end else None,
         "counts": {"students": len(roster), "submitted": sum(r["submitted"] for r in roster),
                    "unsubmitted": sum(not r["submitted"] for r in roster),
-                   "makeupRequested": sum(r["status"] == "要求补交" for r in roster),
                    "late": sum(r["status"] == "补交" for r in roster)},
         "status": status,
         "students": [{"name": r["name"], "status": r["status"], **({"submittedAt": r["submittedAt"]} if r["submitted"] else {})}

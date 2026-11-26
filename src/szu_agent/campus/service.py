@@ -469,9 +469,8 @@ class RealCampus:
         from . import lms
 
         message = await lms.make_up_homework(self.http, homework_id, student_ids, lms.parse_deadline(deadline))
-        # 核实：开了补交的学生在提交名单里会有记录（还没交的是 marked_submitted=false 的占位，见 lms.build_roster）
-        have = {(x.get("created_by") or {}).get("id") for x in await lms.fetch_submissions(self.http, homework_id)}
-        return {"message": message, "unverifiedIds": [i for i in student_ids if i not in have]}
+        # 提交名单里看不出谁开了补交（2026-11-26 实测，见 lms.build_roster），没法重读核实，以返回的提示为准
+        return {"message": message}
 
     # ------------------------------------------------------------ 研究生成绩（2026-11-17 抓包 + 真实账号自检）
 
