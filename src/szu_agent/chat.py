@@ -18,6 +18,7 @@
     szu-agent fetch 关键词 [--include 正则] [--exclude 正则]  # 把公文通里的一类公告和附件下载到 resource/kb-raw/（整理资料库用）
     szu-agent wechat login      # 用手机微信扫码，把爱小荔绑定到你的微信（之后 szu-agent-web --wechat 开启微信通道）
     szu-agent wechat status / logout
+    szu-agent wechat probe [--user ID] [--repin]  # 实验：bot 能不能主动发消息（发带编号的测试消息，对照手机上收到哪些）
 """
 
 from __future__ import annotations
@@ -309,7 +310,9 @@ def main() -> None:
     p_usage = sub.add_parser("usage", help="模型用量：token、缓存命中率、估算花费")
     p_usage.add_argument("--days", type=int, default=7)
     p_wx = sub.add_parser("wechat", help="微信通道：扫码绑定 / 查看 / 解除（启动用 szu-agent-web --wechat）")
-    p_wx.add_argument("action", choices=["login", "status", "logout"])
+    p_wx.add_argument("action", choices=["login", "status", "logout", "probe"])
+    p_wx.add_argument("--user", help="probe：多人服务器上指定用户 id（或前几位）；只有一个绑定用户时可省略")
+    p_wx.add_argument("--repin", action="store_true", help="probe：把“固定的旧令牌”换成当前最新的令牌，重新开始计时")
     p_logout = sub.add_parser("logout", help="删除本机保存的登录凭证")
     p_logout.add_argument("--mock", action="store_true")
     args = parser.parse_args()
@@ -398,6 +401,20 @@ def main() -> None:
                 console.print("多人模式下每个人在网页上自己绑定（记忆 → 账号 → 在微信里使用），这里只能绑定单人模式。")
                 return
             asyncio.run(wechat_login())
+        elif args.action == "probe":
+            from .channels.ilink import IlinkError
+            from .channels.probe import bound_users, run_probe
+
+            found = bound_users()
+            picked = [u for u in found if u.startswith(args.user)] if args.user else found
+            if len(picked) != 1:
+                console.print("没有找到绑定了微信的用户" if not picked else
+                              "有多个绑定用户，用 --user 指定（id 前几位即可）：" + "、".join(u[:8] for u in picked), markup=False)
+                return
+            try:
+                asyncio.run(run_probe(picked[0], repin=args.repin, out=lambda t: console.print(t, markup=False)))
+            except IlinkError as exc:
+                console.print(exc.message, markup=False)
         elif args.action == "status":
             import time
 

@@ -191,13 +191,17 @@ class IlinkClient:
         except httpx.TimeoutException:
             return {"ret": 0, "msgs": [], "get_updates_buf": buf}
 
-    async def send_text(self, to: str, text: str, context_token: str | None) -> None:
+    async def send_raw(self, to: str, text: str, context_token: str | None) -> dict[str, Any]:
+        """发一条文字，原样返回响应（主动推送实验 channels/probe.py 要看 ret / errcode / errmsg）。"""
         msg = {"from_user_id": "", "to_user_id": to, "client_id": f"szu-agent-{secrets.token_hex(8)}",
                "message_type": MSG_BOT, "message_state": STATE_FINISH,
                "item_list": [{"type": ITEM_TEXT, "text_item": {"text": text}}]}
         if context_token:
             msg["context_token"] = context_token
-        data = await self._post("ilink/bot/sendmessage", {"msg": msg})
+        return await self._post("ilink/bot/sendmessage", {"msg": msg})
+
+    async def send_text(self, to: str, text: str, context_token: str | None) -> None:
+        data = await self.send_raw(to, text, context_token)
         if data.get("ret") not in (None, 0):
             raise IlinkError("SEND_FAILED", f"微信消息发送失败（ret={data.get('ret')}）", ret=data.get("ret"))
 
