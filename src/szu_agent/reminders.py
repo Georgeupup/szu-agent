@@ -1,4 +1,4 @@
-"""定时提醒：到点主动告诉用户的事。第一个规则是借书到期（2026-12-01）。
+"""定时提醒：到点主动告诉用户的事。规则提醒：借书到期（2026-12-01）；用户自定义提醒（agent/reminder_tools.py，2026-12-01）。
 
 组成
   ReminderStore        SQLite（~/.szu-agent/reminders.sqlite，600）：提醒、借阅快照、每人设置。每行都带 user_id。
@@ -13,6 +13,8 @@
   - 时间一律按北京时间（固定 UTC+8）：首尔服务器是 UTC+9，Windows 上 zoneinfo 还要额外装 tzdata，所以不用系统时区。
   - 学校登录过期时读不到借阅：照上次的快照提醒，并注明“按 X 月 X 日的记录”。不为后台任务保存密码。
   - 服务停机错过了发送时间：12 小时内补发，再晚就作废（过时的“明天到期”比不发更糟）。
+  - 自定义提醒：模型只填结构化字段（哪天 / 几点 / 几分钟后 / 重复方式），具体时间由 resolve_when 用代码算，
+    不让模型做日期运算（和校历工具同一个思路）。重复的提醒每次发出后再排下一次（从计划时间往后推，不随发送延迟漂移）。
   - 渠道：网页首页的提醒列表一定有；微信只在用户最近 N 小时内给 bot 发过消息时推。
     2026-11-30 实测：接口返回成功不等于送达，能否送达取决于距用户最后一条消息多久（已证实 ≥7.8 小时）。
     SZU_AGENT_WECHAT_PUSH_HOURS 默认 24，等 48 小时实测后再定。
@@ -25,6 +27,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -42,9 +45,12 @@ CST = timezone(timedelta(hours=8))
 
 LOAN_OFFSETS = (3, 1, 0)   # 到期前几天提醒
 FIRE_HOUR = 9              # 北京时间几点发
-FIRE_GRACE = 12 * 3600     # 错过发送时间后多久内还补发
+FIRE_GRACE = 12 * 3600     # 借书提醒错过发送时间后多久内还补发
+CUSTOM_GRACE = 2 * 3600    # 自定义提醒：“8 点提醒我拿快递”到中午才发就没意义了
+CUSTOM_MAX_ACTIVE = 20     # 每人最多这么多条还没发的自定义提醒
+CUSTOM_MAX_DAYS = 366
 REFRESH_HOUR = 8           # 每天几点后刷新借阅；按用户错开 0-59 分钟，不在同一时刻集中访问图书馆
-TICK_SECONDS = 300
+TICK_SECONDS = 60          # 自定义提醒要准点，每分钟扫一次（每次只是几条 SQLite 查询）
 FIRST_TICK_DELAY = 60      # 服务刚启动先不扫（测试里的短命服务不会碰到）
 INBOX_DAYS = 7
 
@@ -98,6 +104,76 @@ def md(d: date) -> str:
     return f"{d.month}月{d.day}日"
 
 
+WEEKDAYS = "一二三四五六日"
+
+
+def fmt_when(ts: float) -> str:
+    t = bj(ts)
+    return f"{md(t.date())} 星期{WEEKDAYS[t.weekday()]} {t:%H:%M}"
+
+
+# ------------------------------ 自定义提醒：时间由代码算 ------------------------------ #
+
+REPEATS = {"none": "不重复", "daily": "每天", "weekdays": "每个工作日（周一到周五）", "weekly": "每周"}
+_WD = {c: i for i, c in enumerate(WEEKDAYS)} | {"天": 6}
+
+
+def resolve_when(now: float, *, day: str | None = None, time: str | None = None, after_minutes: int | None = None) -> float:
+    """把模型给的结构化字段换成具体时间（北京时间）。参数不对时抛 ValueError，消息直接给模型看。
+
+    after_minutes：“半小时后”这类，从现在算。
+    time：24 小时制 HH:MM。day 不填 = 今天这个时间还没到就今天，过了就明天。
+    day：今天 / 明天 / 后天 / 大后天；周一…周日（最近的那一个，今天是周三且时间未到就是今天）；
+         下周一…下周日（下一个自然周，周一开始）；或 YYYY-MM-DD。"""
+    if after_minutes is not None:
+        if not 1 <= after_minutes <= CUSTOM_MAX_DAYS * 1440:
+            raise ValueError("after_minutes 要在 1 分钟到一年之间")
+        return now + after_minutes * 60
+    hm = re.fullmatch(r"([01]?\d|2[0-3])[:：]([0-5]\d)", (time or "").strip())
+    if not hm:
+        raise ValueError("time 要写成 24 小时制 HH:MM，比如晚上八点半是 20:30")
+    hour, minute = int(hm.group(1)), int(hm.group(2))
+    today = bj(now).date()
+    d = (day or "").strip()
+    if not d:
+        ts = bj_at(today, hour, minute)
+        return ts if ts > now else bj_at(today + timedelta(days=1), hour, minute)
+    rel = {"今天": 0, "明天": 1, "后天": 2, "大后天": 3}
+    if d in rel:
+        target = today + timedelta(days=rel[d])
+    elif wm := re.fullmatch(r"(下)?(?:周|星期|礼拜)([一二三四五六日天])", d):
+        wd = _WD[wm.group(2)]
+        if wm.group(1):
+            target = today + timedelta(days=7 - today.weekday() + wd)
+        else:
+            target = today + timedelta(days=(wd - today.weekday()) % 7)
+            if bj_at(target, hour, minute) <= now:
+                target += timedelta(days=7)
+    elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+        target = date.fromisoformat(d)
+    else:
+        raise ValueError("day 只能是 今天/明天/后天/大后天、周一…周日、下周一…下周日，或 YYYY-MM-DD")
+    ts = bj_at(target, hour, minute)
+    if ts <= now:
+        raise ValueError(f"{fmt_when(ts)} 已经过去了")
+    if ts - now > CUSTOM_MAX_DAYS * 86400:
+        raise ValueError("最多只能设一年以内的提醒")
+    return ts
+
+
+def next_occurrence(prev: float, repeat: str, now: float) -> float | None:
+    """重复提醒的下一次：从上一次的计划时间往后推（不是从实际发送时间），推到 now 之后为止。"""
+    if repeat not in ("daily", "weekdays", "weekly"):
+        return None
+    t = prev
+    while True:
+        t += 7 * 86400 if repeat == "weekly" else 86400  # 固定 UTC+8，没有夏令时，按秒加就是按天加
+        if repeat == "weekdays" and bj(t).weekday() >= 5:
+            continue
+        if t > now:
+            return t
+
+
 # ------------------------------ 规则：借书到期 ------------------------------ #
 
 @dataclass
@@ -126,6 +202,11 @@ def plan_loan_reminders(loans: dict[str, Any]) -> list[Planned]:
     return out
 
 
+def custom_planned(data: dict[str, Any], fire_at: float) -> Planned:
+    """自定义提醒的一次发送。key 带系列号和时间：同一系列同一时刻只有一条（重复排下一次时也不会重复插入）。"""
+    return Planned(key=f"custom:{data['series']}:{int(fire_at)}", fire_at=fire_at, expire_at=fire_at + CUSTOM_GRACE, data=data)
+
+
 def render_loan(data: dict[str, Any]) -> str:
     due = date.fromisoformat(data["dueDate"])
     when = {0: "今天到期", 1: f"明天（{md(due)}）到期"}.get(data["offset"], f"{data['offset']} 天后（{md(due)}）到期")
@@ -140,6 +221,10 @@ def staleness_note(snap: dict[str, Any] | None, now: float) -> str | None:
     if snap.get("error") in ("LOGIN_REQUIRED", "MFA_REQUIRED"):
         return note + "。学校登录已过期，续借前需要先在网页上重新登录）"
     return note + "，今天没能刷新）"
+
+
+def compose_custom(texts: list[str]) -> str:
+    return "爱小荔提醒：" + texts[0] if len(texts) == 1 else "\n".join(["爱小荔提醒：", *(f"· {t}" for t in texts)])
 
 
 def compose(lines: list[str], note: str | None) -> str:
@@ -190,6 +275,27 @@ class ReminderStore:
                 f"UPDATE reminders SET status = 'cancelled' WHERE user_id = ? AND kind = ? AND status = 'pending'"
                 + (f" AND key NOT IN ({marks})" if keys else ""), (user_id, kind, *keys))
             return {"added": added, "cancelled": cur.rowcount}
+
+    def add(self, user_id: str, kind: str, p: Planned, now: float) -> bool:
+        with self._lock, self._connect() as db:
+            return db.execute(
+                "INSERT OR IGNORE INTO reminders (user_id, kind, key, fire_at, expire_at, data, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user_id, kind, p.key, p.fire_at, p.expire_at, json.dumps(p.data, ensure_ascii=False), now)).rowcount == 1
+
+    def custom_active(self, user_id: str) -> list[dict[str, Any]]:
+        """这个人还没发的自定义提醒（重复的提醒同一时刻只有下一次是 pending）。"""
+        with self._connect() as db:
+            rows = db.execute("SELECT fire_at, data FROM reminders WHERE user_id = ? AND kind = 'custom' AND status = 'pending'"
+                              " ORDER BY fire_at", (user_id,)).fetchall()
+        return [{**json.loads(r["data"]), "fire_at": r["fire_at"]} for r in rows]
+
+    def cancel_series(self, user_id: str, series: str) -> int:
+        if not re.fullmatch(r"[0-9a-f]{6}", series):
+            return 0
+        with self._lock, self._connect() as db:
+            return db.execute("UPDATE reminders SET status = 'cancelled' WHERE user_id = ? AND kind = 'custom'"
+                              " AND status = 'pending' AND key LIKE ?", (user_id, f"custom:{series}:%")).rowcount
 
     def due(self, now: float) -> list[dict[str, Any]]:
         with self._connect() as db:
@@ -359,12 +465,19 @@ class Scheduler:
             if now > r["expire_at"]:
                 self.store.expire(r["id"])
                 expired += 1
+                self._schedule_next(r, now)  # 重复提醒错过了这一次，下一次照排
             elif self.store.claim(r["id"], now):
-                batches.setdefault(r["user_id"], []).append(r)
-        for uid, rows in batches.items():
-            # 同一个人同一时刻到点的几条合成一条消息
-            lines = [render_loan(json.loads(r["data"])) for r in rows]
-            text = compose(lines, staleness_note(self.store.snapshot(uid, "loans"), now))
+                batches.setdefault((r["user_id"], r["kind"]), []).append(r)
+                self._schedule_next(r, now)
+        for (uid, kind), rows in batches.items():
+            # 同一个人同一时刻到点的几条合成一条消息（借书和自定义提醒分开发）
+            datas = [json.loads(r["data"]) for r in rows]
+            if kind == "loan_due":
+                lines = [render_loan(d) for d in datas]
+                text = compose(lines, staleness_note(self.store.snapshot(uid, "loans"), now))
+            else:
+                lines = [d.get("text", "") for d in datas]
+                text = compose_custom(lines)
             wechat = None
             if self.push is not None:
                 try:
@@ -374,3 +487,11 @@ class Scheduler:
             for r, line in zip(rows, lines):
                 self.store.delivered(r["id"], line, {"web": True, "wechat": wechat})
         return {"fired": sum(map(len, batches.values())), "expired": expired}
+
+    def _schedule_next(self, r: dict[str, Any], now: float) -> None:
+        if r["kind"] != "custom":
+            return
+        d = json.loads(r["data"])
+        nxt = next_occurrence(r["fire_at"], d.get("repeat", "none"), now)
+        if nxt is not None:
+            self.store.add(r["user_id"], "custom", custom_planned(d, nxt), now)

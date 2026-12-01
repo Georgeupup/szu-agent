@@ -16,7 +16,7 @@ const TOOL_LABELS = {
   electricity_buildings: "查看宿舍楼", electricity_query: "查询电费", electricity_purchases: "查询充值记录",
   course_today: "查询课表", course_schedule: "查看学期课表", grades_query: "查询成绩", lms_homework: "查询畅课作业", lms_courses: "查看畅课课程", library_search: "搜索馆藏", remember_user_info: "记住偏好",
   notice_read_many: "阅读公告正文", show_notice_board: "整理成通知面板",
-  weather_today: "查询天气", electricity_purchases: "查询充值记录", show_recharge_card: "电费充值", wechat_bind_card: "微信绑定",
+  weather_today: "查询天气", electricity_purchases: "查询充值记录", show_recharge_card: "电费充值", wechat_bind_card: "微信绑定", reminder_create: "设置提醒", reminder_list: "查看提醒", reminder_cancel: "取消提醒",
   library_book: "查看馆藏位置", library_prebook_preview: "生成预借预览", library_prebook_confirm: "提交预借",
   library_my_prebooks: "查看我的预借", library_my_loans: "查看我的借阅", library_renew_preview: "预览续借", library_renew_confirm: "续借", library_prebook_cancel_preview: "预览取消预借", library_prebook_cancel_confirm: "取消预借",
   campus_guide: "查校园资料库", campus_navigate: "查校园地图", shuttle_status: "查校园小巴", academic_calendar: "查校历", policy_search: "查评选细则", booth_list: "查看公共空间", booth_slots: "查询空间时段", booth_my_reservations: "查看空间预约",

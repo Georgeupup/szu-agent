@@ -356,3 +356,16 @@ def test_reminders_are_per_user(multi, home):
 
         assert client.delete("/api/me").json()["ok"]
         assert store.inbox(ua, now)["items"] == [] and store.snapshot(ua, "loans") is None
+
+
+def test_custom_reminders_are_per_user():
+    """自定义提醒记在 config 里的用户名下（不是工具参数）：B 列不出、取消不了 A 的提醒。"""
+    from szu_agent.agent.reminder_tools import make_reminder_tools
+    from szu_agent.reminders import ReminderStore
+
+    create, listing, cancel = make_reminder_tools(ReminderStore())
+    a, b = {"configurable": {"user_id": "a" * 32}}, {"configurable": {"user_id": "b" * 32}}
+    sid = create.invoke({"text": "A 的提醒", "after_minutes": 30}, config=a).split("编号 ")[1][:6]
+    assert "没有还没到的" in listing.invoke({}, config=b)
+    assert "没有找到" in cancel.invoke({"reminder_id": sid}, config=b)
+    assert "A 的提醒" in listing.invoke({}, config=a)

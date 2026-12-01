@@ -17,6 +17,7 @@ from .graph import build_graph
 from .. import users
 from .profile import ProfileRegistry, Profiles, ProfileStore, make_profile_tools, resolve_profile
 from .threads import ThreadStore, default_history_path, open_history
+from .reminder_tools import make_reminder_tools
 from .ui_tools import make_ui_tools
 from .usage import UsageStore
 
@@ -112,7 +113,7 @@ async def open_runtime(
     usage = usage or UsageStore()  # 演示模式也记：演示数据是假的，模型调用和花费是真的
     async with open_history(history_path or default_history_path(mock)) as (saver, threads), client.session("szu") as session:
         mcp_tools = await load_mcp_tools(UserMetaSession(session))
-        tools = [*mcp_tools, *make_profile_tools(profile), *make_ui_tools(wechat=wechat)]
+        tools = [*mcp_tools, *make_profile_tools(profile), *make_reminder_tools(), *make_ui_tools(wechat=wechat)]
         graph = build_graph(llm or make_llm(), tools, profile=profile, checkpointer=saver, usage=usage)
         yield AgentRuntime(graph=graph, tools={t.name: t for t in tools}, profiles=profile, threads=threads, usage=usage)
 

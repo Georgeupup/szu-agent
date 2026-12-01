@@ -13,8 +13,8 @@ from szu_agent import users
 from szu_agent.campus import CampusError
 from szu_agent.channels.ilink import Account
 from szu_agent.channels.wechat import BridgeState, WeChatBridge
-from szu_agent.reminders import (CST, FIRE_GRACE, Planned, ReminderStore, Scheduler, bj_at, plan_loan_reminders,
-                                 refresh_offset)
+from szu_agent.reminders import (CST, CUSTOM_GRACE, FIRE_GRACE, Planned, ReminderStore, Scheduler, bj_at, custom_planned,
+                                 plan_loan_reminders, refresh_offset)
 
 from .conftest import ScriptedChatModel
 
@@ -202,3 +202,113 @@ def test_reminder_api_inbox_read_and_disable(home):
         r = client.put("/api/reminders/settings", json={"loanDue": False}).json()
         assert r["settings"] == {"loanDue": False}
         assert client.get("/api/reminders").json()["upcoming"] == []  # 关掉后没发的一起取消
+
+
+# ------------------------------ 自定义提醒 ------------------------------ #
+
+import pytest  # noqa: E402
+
+from szu_agent.agent.reminder_tools import make_reminder_tools  # noqa: E402
+from szu_agent.reminders import fmt_when, next_occurrence, resolve_when  # noqa: E402
+
+WED_20 = bj_at(date(2026, 12, 2), 20)  # 2026-12-02 是星期三
+
+
+@pytest.mark.parametrize("kw, want", [
+    ({"time": "21:30"}, "12月2日 星期三 21:30"),            # 今天还没到
+    ({"time": "8:00"}, "12月3日 星期四 08:00"),             # 今天已经过了 → 明天
+    ({"day": "明天", "time": "07:50"}, "12月3日 星期四 07:50"),
+    ({"day": "大后天", "time": "12:00"}, "12月5日 星期六 12:00"),
+    ({"day": "周三", "time": "21:00"}, "12月2日 星期三 21:00"),   # 今天就是周三、时间未到
+    ({"day": "周三", "time": "08:00"}, "12月9日 星期三 08:00"),   # 今天周三但时间过了 → 下一个周三
+    ({"day": "星期日", "time": "10:00"}, "12月6日 星期日 10:00"),
+    ({"day": "下周一", "time": "08:00"}, "12月7日 星期一 08:00"),
+    ({"day": "下周三", "time": "08:00"}, "12月9日 星期三 08:00"),
+    ({"day": "2027-01-05", "time": "09:00"}, "1月5日 星期二 09:00"),
+    ({"after_minutes": 30}, "12月2日 星期三 20:30"),
+])
+def test_resolve_when(kw, want):
+    assert fmt_when(resolve_when(WED_20, **kw)) == want
+
+
+@pytest.mark.parametrize("kw, msg", [
+    ({"time": "25:00"}, "HH:MM"),
+    ({"day": "今天", "time": "08:00"}, "已经过去"),
+    ({"day": "2026-12-01", "time": "09:00"}, "已经过去"),
+    ({"day": "下下周", "time": "09:00"}, "day 只能是"),
+    ({"day": "2028-01-01", "time": "09:00"}, "一年以内"),
+])
+def test_resolve_when_rejects(kw, msg):
+    with pytest.raises(ValueError, match=msg):
+        resolve_when(WED_20, **kw)
+
+
+def test_next_occurrence_follows_plan_not_send_time():
+    fri = bj_at(date(2026, 12, 4), 7, 50)
+    assert fmt_when(next_occurrence(fri, "daily", fri)) == "12月5日 星期六 07:50"
+    assert fmt_when(next_occurrence(fri, "weekdays", fri)) == "12月7日 星期一 07:50"
+    assert fmt_when(next_occurrence(fri, "weekly", fri)) == "12月11日 星期五 07:50"
+    assert fmt_when(next_occurrence(fri, "daily", fri + 3 * 86400)) == "12月8日 星期二 07:50"  # 停机好几天：跳到 now 之后
+    assert next_occurrence(fri, "none", fri) is None
+
+
+def cfg(uid):
+    return {"configurable": {"user_id": uid}}
+
+
+def test_custom_tools_create_list_cancel(monkeypatch):
+    import szu_agent.agent.reminder_tools as rt
+    monkeypatch.setattr(rt._time, "time", lambda: WED_20)
+    create, listing, cancel = make_reminder_tools(ReminderStore())
+    out = create.invoke({"text": "拿快递", "day": "明天", "time": "08:00"}, config=cfg("u1"))
+    assert "12月3日 星期四 08:00" in out and "拿快递" in out and "24 小时内在微信" in out
+    sid = out.split("编号 ")[1][:6]
+    out = create.invoke({"text": "交周报", "day": "周一", "time": "07:50", "repeat": "weekly"}, config=cfg("u1"))
+    assert "12月7日 星期一 07:50，之后每周这个时间提醒" in out
+    assert "已经过去" in create.invoke({"text": "x", "day": "今天", "time": "08:00"}, config=cfg("u1"))
+    assert "不能用 after_minutes" in create.invoke({"text": "x", "after_minutes": 5, "repeat": "daily"}, config=cfg("u1"))
+    lines = listing.invoke({}, config=cfg("u1")).splitlines()
+    assert lines[0] == f"{sid}：12月3日 星期四 08:00 拿快递" and lines[1].endswith("（每周） 交周报")
+    assert "没有找到" in cancel.invoke({"reminder_id": "abcdef"}, config=cfg("u1"))
+    assert cancel.invoke({"reminder_id": sid}, config=cfg("u1")) == f"已取消提醒 {sid}。"
+    assert len(listing.invoke({}, config=cfg("u1")).splitlines()) == 1
+
+
+async def test_custom_reminder_fires_and_repeats():
+    store, sent = ReminderStore(), []
+    s = Scheduler(store, campus_of=lambda u: FakeCampus(), user_ids=lambda: [], push=None)
+
+    async def push(uid, text):
+        sent.append(text)
+        return "sent"
+    s.push = push
+    first = bj_at(date(2026, 12, 4), 7, 50)  # 周五
+    store.add("u1", "custom", custom_planned({"series": "a1b2c3", "text": "交周报", "repeat": "weekdays"}, first), WED_20)
+    assert (await s.fire(first + 30))["fired"] == 1
+    assert sent == ["爱小荔提醒：交周报"]
+    assert [fmt_when(d["fire_at"]) for d in store.custom_active("u1")] == ["12月7日 星期一 07:50"]
+    # 错过补发期（停机）：这次作废，但下一次照排
+    nxt = store.custom_active("u1")[0]["fire_at"]
+    assert (await s.fire(nxt + CUSTOM_GRACE + 60))["expired"] == 1
+    assert [fmt_when(d["fire_at"]) for d in store.custom_active("u1")] == ["12月8日 星期二 07:50"]
+    assert len(sent) == 1
+    assert store.inbox("u1", first + 60)["items"][0]["text"] == "交周报"
+
+
+def test_model_creates_reminder_through_graph(home):
+    """经过真实的对话图：模型调用 reminder_create，提醒记在当前用户名下，工具结果回到模型。"""
+    import json as _json
+
+    from langchain_core.messages import AIMessage
+
+    from szu_agent.web.app import create_app
+
+    from .conftest import ai_tool_call
+
+    llm = ScriptedChatModel(script=[ai_tool_call("reminder_create", {"text": "拿快递", "after_minutes": 30}),
+                                    AIMessage(content="好的，30 分钟后提醒你")])
+    with TestClient(create_app(mock=True, llm=llm)) as client:
+        with client.stream("POST", "/api/chat", json={"thread_id": "t1", "message": "半小时后提醒我拿快递"}) as resp:
+            events = [_json.loads(line[5:]) for line in resp.iter_lines() if line.startswith("data:")]
+    assert any(e.get("type") == "tool_end" and e.get("name") == "reminder_create" for e in events)
+    assert [d["text"] for d in ReminderStore().custom_active(users.LOCAL)] == ["拿快递"]
