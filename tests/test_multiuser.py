@@ -330,3 +330,29 @@ def test_wechat_binding_is_per_user(multi, home):
         fake.push(text_msg(2, "重启了", sender="wx-a"), token="BT-A")
         assert fake.wait_sent(2)[1] == "重启后也是 A"
         time.sleep(0.1)
+
+
+def test_reminders_are_per_user(multi, home):
+    """提醒按人存：B 看不到、标不了 A 的提醒；A 删除数据后 A 的提醒、借阅快照、设置一起删掉。"""
+    from szu_agent.reminders import Planned, ReminderStore
+    from szu_agent.web.app import create_app
+
+    with TestClient(create_app(mock=True, llm=ScriptedChatModel(script=[]))) as client:
+        ta, tb = login(client, A), login(client, B)
+        ua = users.user_id_for(A)
+        store = ReminderStore()
+        import time
+        now = time.time()
+        store.sync(ua, "loan_due", [Planned("k", now - 60, now + 3600, {"title": "三体", "dueDate": "2026-12-10", "offset": 1})], now)
+        rid = store.due(now)[0]["id"]
+        store.claim(rid, now)
+        store.save_snapshot(ua, "loans", {"current": []}, now)
+
+        use(client, tb)
+        assert client.get("/api/reminders").json()["items"] == []
+        assert client.post("/api/reminders/read", json={"ids": [rid]}).json()["updated"] == 0
+        use(client, ta)
+        assert client.get("/api/reminders").json()["unread"] == 1  # B 的“标为已读”没动到 A 的
+
+        assert client.delete("/api/me").json()["ok"]
+        assert store.inbox(ua, now)["items"] == [] and store.snapshot(ua, "loans") is None

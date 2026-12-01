@@ -370,7 +370,7 @@ def test_bind_from_web_then_chat_in_wechat(logged_in, home):
                      wechat_transport=httpx.MockTransport(fake.handler))
     with TestClient(app) as client:
         assert client.get("/api/meta").json()["wechat"] is True
-        assert client.get("/api/wechat").json() == {"bound": False, "since": None, "running": False}
+        assert client.get("/api/wechat").json() == {"bound": False, "since": None, "running": False, "stale": False}
 
         v = client.post("/api/wechat/bind").json()
         assert v["state"] == "wait" and v["link"] == "https://liteapp.weixin.qq.com/q/test"

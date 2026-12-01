@@ -71,6 +71,7 @@ from ..campus import CampusError, SessionStore, make_campus, make_cas, make_mfa
 from ..campus.contact import PHONE_RE, ContactStore, mask_phone
 from ..campus.pool import CampusPool
 from .. import users
+from ..reminders import ReminderStore, Scheduler, push_window
 from .accounts import COOKIE, SESSION_DAYS, AccountStore
 
 STATIC = Path(__file__).parent / "static"
@@ -122,6 +123,14 @@ class ContactIn(BaseModel):
         return f"ContactIn(phone={mask_phone(self.phone)!r})"
 
     __str__ = __repr__
+
+
+class ReminderReadIn(BaseModel):
+    ids: list[Annotated[int, Field(ge=1)]] | None = Field(default=None, max_length=50)  # 不填 = 全部标为已读
+
+
+class ReminderSettingsIn(BaseModel):
+    loanDue: bool
 
 
 class PinIn(BaseModel):
@@ -333,7 +342,11 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
             if wechat:
                 app.state.wechat = make_wechat()
                 app.state.wechat.start_all()
+            scheduler_task = asyncio.create_task(make_scheduler().run()) if reminders_on else None
             yield
+            if scheduler_task:
+                scheduler_task.cancel()
+                await asyncio.gather(scheduler_task, return_exceptions=True)
             if wechat:
                 await app.state.wechat.aclose()
             await turns.shutdown()
@@ -374,6 +387,28 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
         host = ChatHost(start=start, pending=pending, touch=rt().threads.touch, quota=quota_of,
                         web_url=public_url or os.environ.get("SZU_AGENT_PUBLIC_URL") or "http://localhost:8000")
         return WeChatManager(host, multi=multi, transport=wechat_transport)
+
+    # ------------------------------ 定时提醒 ------------------------------ #
+    # 后台循环在 Web 进程里（微信 bot 也在这里）；读借阅用 Web 进程自己的 CampusPool，和 MCP 进程共用登录凭证文件。
+    # SZU_AGENT_REMINDERS=0 关掉整个调度（网页接口照常可用，只是不会有新提醒）。
+    reminders = ReminderStore()
+    reminders_on = os.environ.get("SZU_AGENT_REMINDERS", "1") != "0"
+
+    def reminder_users() -> list[str]:
+        """有学校登录凭证的用户。凭证过期的也算：照快照提醒，并提示重新登录。"""
+        name = "session-mock.json" if mock else "session.json"
+        if not multi:
+            return [users.LOCAL] if users.session_path(users.LOCAL, mock=mock).exists() else []
+        root = users.user_dir(users.LOCAL) / "users"
+        return sorted(p.parent.name for p in root.glob(f"*/{name}")
+                      if users.valid_user_id(p.parent.name) and p.parent.name != users.LOCAL)
+
+    def make_scheduler() -> Scheduler:
+        push = None
+        if wechat:
+            async def push(uid: str, text: str) -> str:
+                return await app.state.wechat.push(uid, text, window=push_window())
+        return Scheduler(reminders, campus_of=pool.get, user_ids=reminder_users, push=push)
 
     def wx():
         if not wechat:
@@ -636,6 +671,7 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
             await app.state.wechat.stop(user)  # 文件随用户目录一起删
         await rt().threads.delete_user(user)
         rt().usage.delete_user(user)
+        reminders.delete_user(user)
         pool.drop(user)
         users.delete_user_files(user)
         accounts.delete_user(user)
@@ -673,6 +709,24 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
     @app.delete("/api/wechat")
     async def wechat_unbind(user: str = Depends(current_user)):
         return {"ok": True, "existed": await wx().unbind(user)}
+
+    # ------------------------------ 提醒 ------------------------------ #
+
+    @app.get("/api/reminders")
+    async def reminder_inbox(user: str = Depends(current_user)):
+        """首页提醒列表：最近 7 天发出的（未读在前）+ 接下来要发的几条 + 设置。"""
+        return {**reminders.inbox(user, time.time()), "settings": reminders.settings(user)}
+
+    @app.post("/api/reminders/read")
+    async def reminder_read(body: ReminderReadIn, user: str = Depends(current_user)):
+        return {"ok": True, "updated": reminders.mark_read(user, body.ids, time.time())}
+
+    @app.put("/api/reminders/settings")
+    async def reminder_settings(body: ReminderSettingsIn, user: str = Depends(current_user)):
+        reminders.set_setting(user, "loanDue", body.loanDue)
+        if not body.loanDue:  # 关掉：还没发的借书提醒一起取消
+            reminders.sync(user, "loan_due", [], time.time())
+        return {"ok": True, "settings": reminders.settings(user)}
 
     @app.get("/api/today")
     async def today(user: str = Depends(current_user)):

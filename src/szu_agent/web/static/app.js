@@ -844,6 +844,36 @@ async function runTurn(url, body) {
   else if (needContact) addContactCard({ resume: true });
   if (touched.has("remember_user_info") || touched.has("electricity_query") || touched.has("sports_reserve_confirm")) loadToday();
   refreshQuota();
+  if (touched.has("library_renew_confirm")) refreshReminders();
+}
+
+// ---------------- 提醒 ----------------
+// 后台定时提醒（借书到期等）发出后先出现在这里；用户 24 小时内在微信里和爱小荔说过话时也会发到微信。
+// 未读的显示在首页问候语下面：“续借”直接替用户发起对话，“知道了”标为已读
+async function refreshReminders() {
+  const box = $("#reminders");
+  if (!box) return;
+  if (multiuser && !auth.appSession) { box.hidden = true; return; }
+  const r = await fetch("/api/reminders").then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  const items = (r?.items || []).filter((it) => !it.read);
+  box.replaceChildren();
+  for (const it of items) {
+    const row = el("div", "rem", `<span class="rem-text">${esc(it.text)}</span>`);
+    const read = () => fetch("/api/reminders/read", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: [it.id] }) }).catch(() => null);
+    if (it.kind === "loan_due") {
+      const renew = el("button", "rem-act", "续借");
+      renew.type = "button";
+      renew.addEventListener("click", () => { read(); row.remove(); box.hidden = !box.children.length; ask(`帮我续借《${it.title}》`); });
+      row.append(renew);
+    }
+    const ok = el("button", "rem-act quiet", "知道了");
+    ok.type = "button";
+    ok.addEventListener("click", () => { read(); row.remove(); box.hidden = !box.children.length; });
+    row.append(ok);
+    box.append(row);
+  }
+  box.hidden = !items.length;
 }
 
 // 输入框下的额度圆环：每轮对话结束后刷新
@@ -1302,7 +1332,7 @@ function renderAccount() {
   }
   if (wechatOn) fetch("/api/wechat").then((r) => r.json()).then((w) => {
     const since = w.since ? new Date(w.since * 1000).toLocaleDateString("zh-CN", { month: "long", day: "numeric" }) : "";
-    const row = el("div", "mem", `<span class="k">微信</span><span class="v"${w.bound ? "" : ' style="color:var(--muted)"'}>${w.bound ? `已绑定${since ? `（${since}）` : ""}` : "未绑定"}</span><button>${w.bound ? "解除绑定" : "在微信里使用"}</button>`);
+    const row = el("div", "mem", `<span class="k">微信</span><span class="v"${w.bound ? "" : ' style="color:var(--muted)"'}>${w.stale ? "已失效，请重新绑定" : w.bound ? `已绑定${since ? `（${since}）` : ""}` : "未绑定"}</span><button>${w.bound ? "解除绑定" : "在微信里使用"}</button>`);
     row.querySelector("button").onclick = async () => {
       if (!w.bound) { switchView("chat"); addWechatCard(); return; }
       if (!confirm("解除后微信里的爱小荔就不再回复你了（对话历史还在）。确定解除？")) return;
@@ -1332,7 +1362,9 @@ async function refreshWechatEntry() {
   if (!w) { entry.hidden = true; return; }
   // 已绑定也显示（改成“管理”）：入口消失会让人以为功能没开
   entry.dataset.bound = w.bound ? "1" : "";
-  entry.querySelector("button").textContent = w.bound ? "已绑定微信，可以直接在微信里找爱小荔 · 管理" : "在微信里使用爱小荔 →";
+  // stale：微信返回 -14，bot 被顶掉了（同一个微信在别处重新绑定过）。只显示“已绑定”会让人以为还能收到消息
+  entry.querySelector("button").textContent = w.stale ? "微信连接已失效（可能在别处重新绑定过）· 重新绑定"
+    : w.bound ? "已绑定微信，可以直接在微信里找爱小荔 · 管理" : "在微信里使用爱小荔 →";
   entry.hidden = false;
 }
 // AI 调用 wechat_bind_card 时：没绑定就直接出扫码卡片；已绑定就给“换一个微信 / 解除绑定”
@@ -1503,7 +1535,7 @@ Promise.all([refreshAuth(), fetch("/api/meta").then((r) => r.json()).catch(() =>
   if (multiuser) $("#memoryNote").textContent = "保存在服务器上，只有你自己能看到。学号、姓名、密码这类信息不会被记录。";
   $("#historyNote").textContent = `${where}，${m.historyDays > 0 ? `超过 ${m.historyDays} 天自动删除` : "不会自动删除"}。登录密码和验证码从不进入对话，所以也不会出现在这里。`;
   if (multiuser && !auth.appSession) addLoginCard({ resume: false });
-  else refreshQuota();
+  else { refreshQuota(); refreshReminders(); }
 });
 restore();
 loadToday();

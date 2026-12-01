@@ -405,6 +405,7 @@ class WeChatBridge:
         self.seen: OrderedDict[str, None] = OrderedDict()
         self.tasks: set[asyncio.Task] = set()
         self.tickets: dict[str, str] = {}
+        self.stale = False  # 微信返回 -14：这个 bot 的登录失效了（同一个微信在别处重新绑定会把旧 bot 顶掉）
 
     # ---- 收消息 ----
 
@@ -432,6 +433,7 @@ class WeChatBridge:
                 code = resp.get("errcode") or resp.get("ret") or 0
                 if code:
                     if code == STALE_TOKEN:
+                        self.stale = True
                         log.error("微信登录已失效：请重新运行 szu-agent wechat login（一小时后自动再试）")
                         await asyncio.sleep(3600)
                     else:
@@ -440,6 +442,7 @@ class WeChatBridge:
                         await asyncio.sleep(30 if failures >= 3 else 2)
                     continue
                 failures = 0
+                self.stale = False
                 if resp.get("get_updates_buf"):
                     self.state.buf = resp["get_updates_buf"]
                     self.state.save()
@@ -585,6 +588,33 @@ class WeChatBridge:
                 log.warning("微信回复发送失败：%s", exc.message if isinstance(exc, IlinkError) else type(exc).__name__)
                 return
 
+    async def push(self, text: str, *, window: float, now: float | None = None) -> str:
+        """主动发一条（定时提醒用），返回结果码。
+
+        2026-11-30 实测（channels/probe.py）：用户最近发过消息时，带最新令牌或不带令牌都能送达；
+        bot 被顶掉后接口返回 -14；新绑定的 bot 在用户发第一条消息前，接口返回成功但手机收不到。
+        所以只在“用户 window 秒内给 bot 发过消息”时发，超出窗口就不发（接口成功也不代表送达）。"""
+        now = time.time() if now is None else now
+        if self.stale:
+            return "stale"
+        peer = self.account.owner_id
+        p = self.state.peers.get(peer) or {}
+        if not p.get("last") or now - p["last"] > window:
+            return "outside_window"
+        for chunk in split_text(text):
+            try:
+                data = await self.client.send_raw(peer, chunk, p.get("ctx"))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("微信主动消息发送失败：%s", type(exc).__name__)
+                return "error"
+            code = data.get("errcode") or data.get("ret") or 0
+            if code == STALE_TOKEN:
+                self.stale = True
+                return "stale"
+            if code:
+                return f"error:{code}"
+        return "sent"
+
     async def _typing(self, peer: str, ctx: str | None) -> None:
         """“对方正在输入”，一轮对话期间每 5 秒刷新。只是体验优化：任何失败都静默放弃。"""
         try:
@@ -718,8 +748,16 @@ class WeChatManager:
 
     def status(self, user_id: str) -> dict[str, Any]:
         acc = AccountStore(user_id).load() if users.wechat_dir(user_id).exists() else None
+        entry = self.bridges.get(user_id)
         return {"bound": acc is not None, "since": acc.created_at if acc else None,
-                "running": user_id in self.bridges}
+                "running": entry is not None, "stale": bool(entry and entry[0].stale)}
+
+    async def push(self, user_id: str, text: str, *, window: float, now: float | None = None) -> str:
+        """定时提醒走这里：这个用户没绑定（或 bot 没在跑）就是 not_bound。"""
+        entry = self.bridges.get(user_id)
+        if entry is None:
+            return "not_bound"
+        return await entry[0].push(text, window=window, now=now)
 
     # ---- 绑定 ----
 

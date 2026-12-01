@@ -255,6 +255,13 @@ main { padding: 96px 16px 140px; }
 }
 .pill:hover { transform: translateY(-1px); }
 
+.reminders { display: flex; flex-direction: column; gap: 8px; margin: 0 auto 18px; max-width: 520px; text-align: left; }
+.rem { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px;
+  background: var(--surface); box-shadow: var(--shadow); font-size: 14px; }
+.rem-text { flex: 1; }
+.rem-act { border: 0; background: none; color: var(--accent); font-size: 13px; padding: 4px 2px; white-space: nowrap; }
+.rem-act.quiet { color: var(--muted); }
+
 .log { display: flex; flex-direction: column; gap: 14px; }
 .divider { text-align: center; font-size: 12px; color: var(--muted); padding: 6px 0 2px; }
 
