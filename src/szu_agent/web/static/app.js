@@ -983,8 +983,37 @@ async function loadToday() {
 setInterval(loadToday, 15 * 60 * 1000);
 
 // ---------------- 记忆视图 ----------------
+// 提醒：还没到的提醒（自己设的 + 借书到期）逐条可取消；借书到期提醒整体可开关
+const REPEAT_LABEL = { daily: "每天", weekdays: "工作日", weekly: "每周" };
+async function loadReminderList() {
+  const list = $("#reminderList");
+  const r = await fetch("/api/reminders?upcoming=100").then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (!r) { list.innerHTML = '<div class="mem-empty">提醒暂时读不到</div>'; return; }
+  list.replaceChildren();
+  for (const it of r.upcoming) {
+    const rep = REPEAT_LABEL[it.repeat] ? ` · ${REPEAT_LABEL[it.repeat]}` : "";
+    const row = el("div", "mem", `<span class="k">${esc(it.when)}${rep}</span><span class="v">${esc(it.text)}</span><button>取消</button>`);
+    row.querySelector("button").onclick = async () => {
+      if (it.repeat && it.repeat !== "none" && !confirm("这是重复提醒，以后的也会一起取消。确定吗？")) return;
+      await fetch(`/api/reminders/${it.id}`, { method: "DELETE" }).catch(() => null);
+      loadReminderList();
+    };
+    list.append(row);
+  }
+  if (!r.upcoming.length) list.append(el("div", "mem-empty", "还没有要到的提醒。<br>聊天时说“明早 8 点提醒我拿快递”就能设一个。"));
+  const on = r.settings?.loanDue !== false;
+  const sw = el("div", "mem", `<span class="k">借书到期提醒</span><span class="v"${on ? "" : ' style="color:var(--muted)"'}>${on ? "到期前 3 天、前 1 天和当天早上 9 点" : "已关闭"}</span><button>${on ? "关闭" : "开启"}</button>`);
+  sw.querySelector("button").onclick = async () => {
+    await fetch("/api/reminders/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ loanDue: !on }) }).catch(() => null);
+    loadReminderList();
+  };
+  list.append(sw);
+}
+
 async function loadMemory() {
   renderAccount();
+  loadReminderList();
   const list = $("#memoryList");
   const res = await fetch("/api/profile").catch(() => null);
   const { items = [] } = res?.ok ? await res.json() : {};

@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS reminders (
     fire_at REAL NOT NULL,         -- 什么时候发（Unix 秒）
     expire_at REAL NOT NULL,       -- 过了这个时间还没发就作废
     data TEXT NOT NULL,            -- 渲染文字用的参数（JSON）
-    status TEXT NOT NULL DEFAULT 'pending',   -- pending / fired / cancelled / expired
+    status TEXT NOT NULL DEFAULT 'pending',   -- pending / fired / cancelled（用户取消、书还了、续借了）/ disabled（整类关掉）/ expired
     body TEXT,                     -- 发出去的文字（发送时生成）
     channels TEXT,                 -- 各渠道结果（JSON）：{"web": true, "wechat": "sent" / "outside_window" / ...}
     created_at REAL NOT NULL,
@@ -297,6 +297,31 @@ class ReminderStore:
             return db.execute("UPDATE reminders SET status = 'cancelled' WHERE user_id = ? AND kind = 'custom'"
                               " AND status = 'pending' AND key LIKE ?", (user_id, f"custom:{series}:%")).rowcount
 
+    def disable_kind(self, user_id: str, kind: str) -> int:
+        """关掉一整类（借书提醒开关）：标成 disabled 而不是 cancelled，重新打开时能恢复；用户单独取消的那几条仍是 cancelled。"""
+        with self._lock, self._connect() as db:
+            return db.execute("UPDATE reminders SET status = 'disabled' WHERE user_id = ? AND kind = ? AND status = 'pending'",
+                              (user_id, kind)).rowcount
+
+    def enable_kind(self, user_id: str, kind: str, now: float) -> int:
+        with self._lock, self._connect() as db:
+            return db.execute("UPDATE reminders SET status = 'pending' WHERE user_id = ? AND kind = ? AND status = 'disabled'"
+                              " AND expire_at > ?", (user_id, kind, now)).rowcount
+
+    def cancel(self, user_id: str, rid: int) -> int:
+        """网页上点“取消”：只能取消自己的、还没发的。自定义的重复提醒连同以后的一起取消；
+        借书提醒只取消这一条（早上重排时 INSERT OR IGNORE 不会把它加回来）。"""
+        with self._connect() as db:
+            r = db.execute("SELECT kind, data FROM reminders WHERE id = ? AND user_id = ? AND status = 'pending'",
+                           (rid, user_id)).fetchone()
+        if r is None:
+            return 0
+        if r["kind"] == "custom":
+            return self.cancel_series(user_id, json.loads(r["data"]).get("series", ""))
+        with self._lock, self._connect() as db:
+            return db.execute("UPDATE reminders SET status = 'cancelled' WHERE id = ? AND user_id = ? AND status = 'pending'",
+                              (rid, user_id)).rowcount
+
     def due(self, now: float) -> list[dict[str, Any]]:
         with self._connect() as db:
             rows = db.execute("SELECT * FROM reminders WHERE status = 'pending' AND fire_at <= ? ORDER BY fire_at, id",
@@ -337,7 +362,8 @@ class ReminderStore:
         return {
             "items": [{**item(r), "firedAt": bj(r["fired_at"]).isoformat(timespec="minutes"), "read": r["read_at"] is not None}
                       for r in fired],
-            "upcoming": [{**item(r), "fireAt": bj(r["fire_at"]).isoformat(timespec="minutes")} for r in pending],
+            "upcoming": [{**item(r), "fireAt": bj(r["fire_at"]).isoformat(timespec="minutes"), "when": fmt_when(r["fire_at"]),
+                          "repeat": json.loads(r["data"]).get("repeat", "none")} for r in pending],
             "unread": sum(r["read_at"] is None for r in fired),
         }
 

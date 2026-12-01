@@ -71,7 +71,7 @@ from ..campus import CampusError, SessionStore, make_campus, make_cas, make_mfa
 from ..campus.contact import PHONE_RE, ContactStore, mask_phone
 from ..campus.pool import CampusPool
 from .. import users
-from ..reminders import ReminderStore, Scheduler, push_window
+from ..reminders import ReminderStore, Scheduler, plan_loan_reminders, push_window
 from .accounts import COOKIE, SESSION_DAYS, AccountStore
 
 STATIC = Path(__file__).parent / "static"
@@ -713,9 +713,16 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
     # ------------------------------ 提醒 ------------------------------ #
 
     @app.get("/api/reminders")
-    async def reminder_inbox(user: str = Depends(current_user)):
-        """首页提醒列表：最近 7 天发出的（未读在前）+ 接下来要发的几条 + 设置。"""
-        return {**reminders.inbox(user, time.time()), "settings": reminders.settings(user)}
+    async def reminder_inbox(upcoming: int = Query(5, ge=1, le=100), user: str = Depends(current_user)):
+        """最近 7 天发出的（未读在前，首页用）+ 接下来要发的（“记忆”页的提醒列表用 upcoming=100）+ 设置。"""
+        return {**reminders.inbox(user, time.time(), upcoming=upcoming), "settings": reminders.settings(user)}
+
+    @app.delete("/api/reminders/{rid}")
+    async def reminder_cancel(rid: int, user: str = Depends(current_user)):
+        """取消一条还没发的提醒（别人的 id 当作不存在）。"""
+        if not reminders.cancel(user, rid):
+            raise HTTPException(404, "没有这条提醒，可能已经发过或取消了")
+        return {"ok": True}
 
     @app.post("/api/reminders/read")
     async def reminder_read(body: ReminderReadIn, user: str = Depends(current_user)):
@@ -723,9 +730,14 @@ def create_app(*, mock: bool | None = None, llm: BaseChatModel | None = None, pr
 
     @app.put("/api/reminders/settings")
     async def reminder_settings(body: ReminderSettingsIn, user: str = Depends(current_user)):
+        now = time.time()
         reminders.set_setting(user, "loanDue", body.loanDue)
-        if not body.loanDue:  # 关掉：还没发的借书提醒一起取消
-            reminders.sync(user, "loan_due", [], time.time())
+        if not body.loanDue:  # 关掉：还没发的借书提醒先停住（重新打开时恢复）
+            reminders.disable_kind(user, "loan_due")
+        else:  # 打开：恢复停住的，再按最近一次读到的借阅重排（不用等明早刷新）
+            reminders.enable_kind(user, "loan_due", now)
+            if (snap := reminders.snapshot(user, "loans")) and snap.get("data"):
+                reminders.sync(user, "loan_due", plan_loan_reminders(snap["data"]), now)
         return {"ok": True, "settings": reminders.settings(user)}
 
     @app.get("/api/today")

@@ -369,3 +369,22 @@ def test_custom_reminders_are_per_user():
     assert "没有还没到的" in listing.invoke({}, config=b)
     assert "没有找到" in cancel.invoke({"reminder_id": sid}, config=b)
     assert "A 的提醒" in listing.invoke({}, config=a)
+
+
+def test_reminder_cancel_is_per_user(multi, home):
+    from szu_agent.reminders import Planned, ReminderStore
+    from szu_agent.web.app import create_app
+
+    import time
+    with TestClient(create_app(mock=True, llm=ScriptedChatModel(script=[]))) as client:
+        ta, tb = login(client, A), login(client, B)
+        now = time.time()
+        store = ReminderStore()
+        store.add(users.user_id_for(A), "custom", Planned("custom:a1b2c3:1", now + 3600, now + 7200,
+                                                          {"series": "a1b2c3", "text": "A 的", "repeat": "none"}), now)
+        use(client, tb)
+        assert client.get("/api/reminders?upcoming=100").json()["upcoming"] == []
+        rid = store.due(now + 3600)[0]["id"]
+        assert client.delete(f"/api/reminders/{rid}").status_code == 404  # B 删不了 A 的
+        use(client, ta)
+        assert [u["text"] for u in client.get("/api/reminders?upcoming=100").json()["upcoming"]] == ["A 的"]

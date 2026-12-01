@@ -312,3 +312,31 @@ def test_model_creates_reminder_through_graph(home):
             events = [_json.loads(line[5:]) for line in resp.iter_lines() if line.startswith("data:")]
     assert any(e.get("type") == "tool_end" and e.get("name") == "reminder_create" for e in events)
     assert [d["text"] for d in ReminderStore().custom_active(users.LOCAL)] == ["拿快递"]
+
+
+def test_reminder_page_cancel_and_toggle(home):
+    """“记忆”页的提醒列表：逐条取消（重复的连同以后的）；借书提醒开关关了再开能恢复，但单独取消过的那条不回来。"""
+    from szu_agent.web.app import create_app
+
+    store = ReminderStore()
+    now = datetime.now(CST).timestamp()
+    due = datetime.fromtimestamp(now + 10 * 86400, CST).date().isoformat()
+    data = loans(("三体", due))
+    store.save_snapshot(users.LOCAL, "loans", data, now)
+    store.sync(users.LOCAL, "loan_due", plan_loan_reminders(data), now)
+    store.add(users.LOCAL, "custom", custom_planned({"series": "a1b2c3", "text": "交周报", "repeat": "weekly"}, now + 3600), now)
+
+    with TestClient(create_app(mock=True, llm=ScriptedChatModel(script=[]))) as client:
+        up = client.get("/api/reminders?upcoming=100").json()["upcoming"]
+        assert len(up) == 4 and up[0]["text"] == "交周报" and up[1]["text"].startswith("《三体》3 天后")
+        assert up[0]["repeat"] == "weekly" and "星期" in up[0]["when"]
+        assert client.delete(f"/api/reminders/{up[0]['id']}").json()["ok"]
+        assert store.custom_active(users.LOCAL) == []                     # 重复提醒整个系列都取消了
+        assert client.delete(f"/api/reminders/{up[1]['id']}").json()["ok"]  # 单独取消“前 3 天”那条
+        assert client.delete(f"/api/reminders/{up[1]['id']}").status_code == 404
+
+        client.put("/api/reminders/settings", json={"loanDue": False})
+        assert client.get("/api/reminders?upcoming=100").json()["upcoming"] == []
+        client.put("/api/reminders/settings", json={"loanDue": True})
+        back = client.get("/api/reminders?upcoming=100").json()["upcoming"]
+        assert len(back) == 2 and all("3 天后" not in u["text"] for u in back)  # 恢复了，但单独取消的那条没回来
